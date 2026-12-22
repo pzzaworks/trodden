@@ -1,5 +1,6 @@
 [package]
 name = "trodden"
+version = "0.1.1"
 description = "Finds the files coding agents wrongly expect in a codebase, and puts up signs to the real ones"
 repository = "https://github.com/pzzaworks/trodden"
 homepage = "https://trodden.pzza.works"
@@ -8,7 +9,6 @@ readme = "../../README.md"
 keywords = ["ai-agents", "coding-agent", "claude-code", "codex", "transcripts"]
 categories = ["development-tools", "command-line-utilities"]
 authors.workspace = true
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

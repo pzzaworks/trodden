@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://trodden.pzza.works"><img src="assets/banner.webp" alt="Trodden - paths wear where agents walk" width="100%" /></a>
+  <a href="https://trodden.pzza.works"><img src="https://trodden.pzza.works/banner.webp" alt="Trodden - paths wear where agents walk" width="100%" /></a>
 </p>
 
 <h3 align="center">Pave the paths your coding agents already walk.</h3>
@@ -152,7 +152,7 @@ cargo test
 cargo clippy --all-targets
 ```
 
-The shop and its questions are in [`experiments/shop`](experiments/shop).
+The shop and its questions are in [`experiments/shop`](https://github.com/pzzaworks/trodden/tree/main/experiments/shop).
 
 ## Community and contributing
 
