@@ -1,16 +1,8 @@
 <p align="center">
-  <img src="assets/trodden.svg" alt="trodden" width="80" />
+  <a href="https://trodden.pzza.works"><img src="assets/banner.webp" alt="Trodden - paths wear where agents walk" width="100%" /></a>
 </p>
 
-<h1 align="center">trodden</h1>
-
-<p align="center">
-  <strong>Pave the paths your coding agents already walk.</strong>
-</p>
-
-<p align="center">
-  trodden reads coding agents' transcripts, finds the files they expect in your codebase, and puts up signs to the real ones.
-</p>
+<h3 align="center">Pave the paths your coding agents already walk.</h3>
 
 <p align="center">
   <a href="https://trodden.pzza.works"><img src="https://img.shields.io/badge/site-trodden.pzza.works-1e1e1e" alt="Website" /></a>
@@ -19,7 +11,43 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT" /></a>
 </p>
 
-A coding agent arrives with a guess: authentication will be in `src/middleware/auth.js`. Yours is not. The read fails, the agent searches, and what it learned ends with the session. The failed calls are still in the transcript, so trodden collects them and writes down where they should have led.
+Trodden is a Rust command line tool that reads the transcripts of your coding agents, finds the files they expect in your codebase and never find, and writes signs to the real ones. It works with the logs of Claude Code, Codex, OpenCode and 14 more agents.
+
+```text
+$ trodden survey
+16 sessions (claude 8, opencode 8)
+
+  4x  src/lib/email.js
+      also **/*email*  **/email.js
+      -> server/post/courier.mjs (by crowd)  13 calls, ~490 tokens read
+  4x  src/middleware/auth.js
+      also **/*auth*  **/middleware/auth.js
+      -> server/gate/gatekeeper.mjs (by crowd)  9 calls, ~581 tokens read
+```
+
+Real output, shortened, from the [shop experiment](#results). Four sessions looked for `src/lib/email.js`. Nothing in the name `courier.mjs` says email, but it is the file those sessions ended up opening and the others did not.
+
+## Contents
+
+- [Why Trodden](#why-trodden)
+- [Features](#features)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Commands](#commands)
+- [Supported agents](#supported-agents)
+- [How it works](#how-it-works)
+- [Results](#results)
+- [When to use it](#when-to-use-it)
+- [Documentation](#documentation)
+- [Development](#development)
+- [Community and contributing](#community-and-contributing)
+- [License](#license)
+
+## Why Trodden
+
+A coding agent arrives with a guess: authentication will be in `src/middleware/auth.js`. Yours is not. The read fails, the agent searches, and what it learned ends with the session. The next one makes the same guess.
+
+The failed calls are still in the transcripts. Trodden collects them and writes down where they should have led, in a block your agent reads before it guesses.
 
 ## Features
 
@@ -31,26 +59,48 @@ A coding agent arrives with a guess: authentication will be in `src/middleware/a
 
 ## Installation
 
-From a checkout of this repository, with Rust 1.90 or newer:
+You need Rust 1.90 or newer:
 
 ```bash
+git clone https://github.com/pzzaworks/trodden.git
+cd trodden
 cargo install --path crates/trodden
 ```
 
-## Usage
+## Quick start
+
+In a repository your agents have worked in:
 
 ```bash
-trodden survey                    # the guesses agents keep making, most walked first
-trodden survey --min 3 --top 10
-trodden survey --json
-
-trodden pave                      # print the signposts
+trodden survey                    # the guesses agents keep making
+trodden pave                      # print the signs
 trodden pave --write NOTES.md     # write them into a file your agent loads
-
-trodden check NOTES.md            # exit 1 when a sign no longer holds
 ```
 
-With `--write`, the block goes between two markers, and running it again replaces only that part. Read the block before you commit it: if everybody settled for the wrong file, the sign will send others there.
+The signs are a few lines of Markdown:
+
+```markdown
+<!-- trodden:start -->
+## Where things are
+
+- `server/gate/gatekeeper.mjs` (not `src/middleware/auth.js`)
+- `server/money/till.mjs` (not `src/services/payment.js`)
+- `server/post/courier.mjs` (not `src/lib/email.js`)
+<!-- trodden:end -->
+```
+
+Running it again replaces only what is between the two markers. Read the block before you commit it: if everybody settled for the wrong file, the sign will send others there.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `trodden survey` | Lists the guesses, the most walked first. `--min 3` leaves out guesses fewer sessions made, `--top 10` shows at most ten, `--json` prints JSON |
+| `trodden pave` | Prints the signs. `--write <file>` adds or refreshes them in a file |
+| `trodden check <file>` | Exits with 1 when a sign no longer holds, for example in CI |
+| `trodden hook --agent <name>` | Records a tool call, for agents without a readable log |
+
+`--repo <path>` looks at another repository than the current folder.
 
 ## Supported agents
 
@@ -61,7 +111,15 @@ With `--write`, the block goes between two markers, and running it again replace
 
 Tested end to end with all seventeen log readers, and with the hooks of Copilot, Vibe and Junie.
 
-For an agent without a readable log, have it run `trodden hook --agent <name>` after each tool call. The payload arrives on standard input and is kept on your machine, readable only by you. Set `AGENT_SESSIONS_DIR` to keep the recordings somewhere else. The [guide](https://trodden.pzza.works/guide) has the settings for each agent.
+For an agent without a readable log, have it run `trodden hook --agent <name>` after each prompt and each tool call. The payload arrives on standard input and is kept on your machine, readable only by you. Set `AGENT_SESSIONS_DIR` to keep the recordings somewhere else. The [guide](https://trodden.pzza.works/guide) has the settings for each agent.
+
+## How it works
+
+1. **Read the transcripts.** Every session of a supported agent that worked in this repository.
+2. **Find the misses.** A read of a path that is not there, a search that matched nothing, a script the project does not define.
+3. **Group them.** `src/lib/Auth.ts`, `**/auth*` and `auth` are one question: where is auth?
+4. **Find the landing.** The file that answers by name, or else the one most of these sessions opened and few of the others did. A file everybody opens is a crossroads, not an answer.
+5. **Put up the signs.** `trodden pave` prints them, or keeps them up to date in a file you choose.
 
 ## Results
 
@@ -74,6 +132,17 @@ A small shop with unusual file names, four questions, two agents (Claude Code wi
 
 This is 32 sessions on a toy repository, with stale paths put in the questions on purpose, and part of the drop in calls is chance. In well-kept projects with ordinary names we saw far fewer misses. Full write-up: [Desire lines in code](https://trodden.pzza.works/research/desire-lines).
 
+## When to use it
+
+Use Trodden when several agents or people work in one repository, when its layout or names are your own, or after a large move, when agents still remember the old layout.
+
+It has little to do when your files are where everyone expects them: in well-kept projects with ordinary names we saw far fewer misses. It also needs a history, so run it after some sessions, not on the first day.
+
+## Documentation
+
+- [Guide](https://trodden.pzza.works/guide): every command, and the settings for each agent
+- [Desire lines in code](https://trodden.pzza.works/research/desire-lines): the experiment behind the results
+
 ## Development
 
 ```bash
@@ -84,6 +153,12 @@ cargo clippy --all-targets
 
 The shop and its questions are in [`experiments/shop`](experiments/shop).
 
+## Community and contributing
+
+Report bugs and ideas in [GitHub Issues](https://github.com/pzzaworks/trodden/issues). Report security vulnerabilities privately through [GitHub's vulnerability reporting](https://github.com/pzzaworks/trodden/security/advisories/new), never in public issues.
+
+Pull requests are welcome. Read the [contributing guide](https://github.com/pzzaworks/.github/blob/main/CONTRIBUTING.md) first, and run `cargo test` and `cargo clippy --all-targets` before you open one.
+
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) © Berke (pzzaworks)
