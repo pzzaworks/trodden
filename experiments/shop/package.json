@@ -1,0 +1,9 @@
+{
+  "name": "shop",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "serve": "node server/start.mjs",
+    "check": "node --test checks/"
+  }
+}

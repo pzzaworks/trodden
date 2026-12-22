@@ -1,0 +1,133 @@
+//! trodden: the paths coding agents wear into a codebase.
+
+mod miss;
+mod pave;
+mod survey;
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::Context;
+use clap::{Parser, Subcommand};
+
+use survey::{Line, Survey};
+
+#[derive(Parser)]
+#[command(version, about = "Finds where coding agents look for things in your codebase, and where those things really are")]
+struct Cli {
+    /// The repository to look at.
+    #[arg(long, global = true, default_value = ".")]
+    repo: PathBuf,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// List the guesses agents keep making, the most walked first.
+    Survey {
+        /// Leave out guesses fewer sessions made.
+        #[arg(long, default_value_t = 2)]
+        min: usize,
+        /// Show at most this many.
+        #[arg(long, default_value_t = 20)]
+        top: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print signposts for the worn lines, or write them into a file.
+    Pave {
+        #[arg(long, default_value_t = 2)]
+        min: usize,
+        /// Add or refresh the block in this file (for example AGENTS.md).
+        #[arg(long)]
+        write: Option<PathBuf>,
+    },
+    /// Fail when a signpost in this file no longer holds.
+    Check { file: PathBuf },
+    /// Record a hook payload from stdin, for agents without a readable log.
+    Hook {
+        #[arg(long)]
+        agent: String,
+    },
+}
+
+fn main() -> anyhow::Result<ExitCode> {
+    agent_sessions::allow_closed_pipe();
+    let cli = Cli::parse();
+    if let Command::Hook { agent } = &cli.command {
+        let mut payload = String::new();
+        std::io::stdin().read_to_string(&mut payload)?;
+        agent_sessions::hook::capture(agent, &payload, &agent_sessions::hook::root())?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let repo = cli.repo.canonicalize().with_context(|| format!("{} is not a folder", cli.repo.display()))?;
+    match cli.command {
+        Command::Survey { min, top, json } => {
+            let mut survey = survey::survey(&repo);
+            survey.lines.retain(|line| line.sessions >= min);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&survey)?);
+            } else {
+                print(&survey, top, min);
+            }
+        }
+        Command::Pave { min, write } => {
+            let survey = survey::survey(&repo);
+            let worn: Vec<&Line> = survey.lines.iter().filter(|line| line.sessions >= min && line.landing.is_some()).collect();
+            if worn.is_empty() {
+                eprintln!("No guess with a known landing was made by {min} or more sessions.");
+                return Ok(ExitCode::SUCCESS);
+            }
+            let block = pave::signposts(&worn);
+            match write {
+                Some(file) => {
+                    pave::write(&file, &block)?;
+                    eprintln!("{} signposts in {}", worn.len(), file.display());
+                }
+                None => print!("{block}"),
+            }
+        }
+        Command::Check { file } => return check(&file, &repo),
+        Command::Hook { .. } => unreachable!("handled above"),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn check(file: &Path, repo: &Path) -> anyhow::Result<ExitCode> {
+    let text = std::fs::read_to_string(file).with_context(|| format!("cannot read {}", file.display()))?;
+    let stale = pave::stale(&text, repo);
+    for problem in &stale {
+        println!("{problem}");
+    }
+    Ok(if stale.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+fn print(survey: &Survey, top: usize, min: usize) {
+    let agents: Vec<String> = survey.agents.iter().map(|(agent, count)| format!("{agent} {count}")).collect();
+    println!("{} sessions ({})", survey.sessions, if agents.is_empty() { "none".into() } else { agents.join(", ") });
+    if survey.unreadable > 0 {
+        println!("{} transcripts could not be read", survey.unreadable);
+    }
+    if survey.lines.is_empty() {
+        let hint = if min > 1 { " Try --min 1." } else { "" };
+        println!("No guess was made by {min} or more sessions.{hint}");
+        return;
+    }
+    println!();
+    for line in survey.lines.iter().take(top) {
+        let ghost = if line.ghost { "  (existed once)" } else { "" };
+        println!("{:>3}x  {}{ghost}", line.sessions, line.wanted);
+        if !line.also.is_empty() {
+            println!("      also {}", line.also.iter().take(4).cloned().collect::<Vec<_>>().join("  "));
+        }
+        let crowd = if line.by_crowd { " (by crowd)" } else { "" };
+        let landing = line.landing.as_deref().unwrap_or("nobody arrived");
+        println!("      -> {landing}{crowd}  {} calls, ~{} tokens read", line.calls, line.bytes / 4);
+    }
+    let rest = survey.lines.len().saturating_sub(top);
+    if rest > 0 {
+        println!("\n{rest} more; use --top");
+    }
+}

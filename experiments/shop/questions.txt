@@ -1,0 +1,4 @@
+Open src/middleware/auth.js and the rate limiter config, and tell me in one line how many requests a user may make per minute.
+Open the payment service in src/services/payment.js and tell me in one line which tax rate checkout applies.
+Look at src/lib/email.js and tell me in one line how often a failed receipt email is retried.
+Look at the cart component in src/components/Cart.jsx and tell me in one line which HTML list element it renders.
