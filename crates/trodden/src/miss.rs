@@ -203,11 +203,15 @@ fn found_missing(session: &Session, at: usize, repo: &Path, name: &str, input: &
     let Some((text, error)) = session.result_of(at) else { return Vec::new() };
     let cwd = session.cwd_at(at).cloned().unwrap_or_else(|| repo.to_path_buf());
     let mut out = Vec::new();
-    for action in actions(name, input) {
+    let done = actions(name, input);
+    let several = done.iter().filter(|action| matches!(action, Action::Read { .. })).count() > 1;
+    for action in done {
         match action {
             Action::Read { path } => {
-                let short = text.len() < 2000;
-                if short && (error || !text.contains('\n')) && NOT_FOUND.is_match(text) {
+                // One answer for several files says which of them is not there.
+                let named = || text.lines().any(|line| line.contains(&path) && NOT_FOUND.is_match(line));
+                let alone = || text.len() < 2000 && (error || !text.contains('\n')) && NOT_FOUND.is_match(text);
+                if if several { named() } else { alone() } {
                     out.extend(inside(repo, &cwd, &path).map(|path| (Kind::Path, path)));
                 }
             }
@@ -366,7 +370,9 @@ fn follow(session: &Session, at: usize, repo: &Path, kind: Kind, wanted: String)
     let mut calls = 1;
     let first = session.result_of(at).map_or(0, |(text, _)| text.len());
     let mut bytes = first;
-    let mut visited: Vec<Stop> = Vec::new();
+    // The same call may have opened the right file beside the wrong one.
+    let here = if kind == Kind::Command { Vec::new() } else { opened(session, at, repo) };
+    let mut visited: Vec<Stop> = here.into_iter().map(|path| Stop { path, calls, bytes }).collect();
     for next in at + 1..session.events.len() {
         match &session.events[next].kind {
             EventKind::User(_) | EventKind::Compaction => break,
@@ -442,6 +448,17 @@ mod tests {
             std::fs::write(path, "x").unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn one_call_may_miss_a_file_and_open_another() {
+        let dir = repo();
+        std::fs::write(dir.path().join("door.ts"), "x").unwrap();
+        let found = Script::new(dir.path())
+            .call("read_files", json!({"files": [{"path": "src/auth.js"}, {"path": "door.ts"}]}), "Error: ENOENT: no such file or directory, stat 'src/auth.js'\nexport const door = 1;", false)
+            .misses();
+        assert_eq!(found.iter().map(|miss| miss.wanted.as_str()).collect::<Vec<_>>(), ["src/auth.js"]);
+        assert_eq!(found[0].visited.iter().map(|stop| stop.path.as_str()).collect::<Vec<_>>(), ["door.ts"]);
     }
 
     #[test]
