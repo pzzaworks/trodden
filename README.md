@@ -59,7 +59,7 @@ With `--write`, the block goes between two markers, and running it again replace
 | Reads their logs | Claude Code, Codex, OpenCode, Kilo, Gemini, Qwen, Pi, Kimi, Goose, Crush, Grok, CodeBuddy, Droid, ForgeCode, Aider, Letta |
 | Records through a hook | Cursor, Copilot, Cline, Vibe, Junie, Antigravity, Amp, Kiro, Devin, Warp, Auggie, Qoder, Rovo Dev |
 
-Tested end to end with all sixteen log readers, and with the hooks of Copilot, Cline, Vibe and Junie. Junie does not call its hook when a tool fails, so its reads of missing files go unseen.
+Tested end to end with all sixteen log readers, and with the hooks of Copilot, Cline, Vibe and Junie.
 
 For an agent without a readable log, have it run `trodden hook --agent <name>` after each tool call. The payload arrives on standard input and is kept on your machine, readable only by you. Set `AGENT_SESSIONS_DIR` to keep the recordings somewhere else. The [guide](https://trodden.pzza.works/guide) has the settings for each agent.
 
