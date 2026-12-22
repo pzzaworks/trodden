@@ -5,6 +5,8 @@
 <h3 align="center">Pave the paths your coding agents already walk.</h3>
 
 <p align="center">
+  <a href="https://crates.io/crates/trodden"><img src="https://img.shields.io/crates/v/trodden.svg" alt="Crates.io" /></a>
+  <a href="https://crates.io/crates/trodden"><img src="https://img.shields.io/crates/d/trodden.svg" alt="Crates.io downloads" /></a>
   <a href="https://trodden.pzza.works"><img src="https://img.shields.io/badge/site-trodden.pzza.works-1e1e1e" alt="Website" /></a>
   <a href="https://trodden.pzza.works/guide"><img src="https://img.shields.io/badge/docs-guide-1e1e1e" alt="Guide" /></a>
   <img src="https://img.shields.io/badge/rust-1.90%2B-b7410e?logo=rust&logoColor=white" alt="Rust 1.90 or newer" />
@@ -64,6 +66,8 @@ You need Rust 1.90 or newer:
 ```bash
 cargo install trodden
 ```
+
+The crate is on [crates.io](https://crates.io/crates/trodden).
 
 ## Quick start
 
