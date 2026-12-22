@@ -2,6 +2,7 @@
 
 mod miss;
 mod pave;
+mod signs;
 mod survey;
 
 use std::io::Read;
@@ -46,6 +47,20 @@ enum Command {
     },
     /// Fail when a signpost in this file no longer holds.
     Check { file: PathBuf },
+    /// Set trodden up for the agents on this machine, through their own hooks.
+    Init {
+        /// Only these agents, for example `claude,codex`.
+        #[arg(long = "agent", value_delimiter = ',')]
+        agents: Vec<String>,
+        /// Take it out again.
+        #[arg(long)]
+        remove: bool,
+    },
+    /// A hook that tells an agent where things are: as it starts, and after a wrong guess.
+    Nudge {
+        #[arg(long)]
+        agent: String,
+    },
     /// Record a hook payload from stdin, for agents without a readable log.
     Hook {
         #[arg(long)]
@@ -60,6 +75,21 @@ fn main() -> anyhow::Result<ExitCode> {
         let mut payload = String::new();
         std::io::stdin().read_to_string(&mut payload)?;
         agent_sessions::hook::capture(agent, &payload, &agent_sessions::hook::root())?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Command::Init { agents, remove } = &cli.command {
+        agent_sessions::setup::init("trodden", agents, *remove, signs::wishes)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Command::Nudge { agent } = &cli.command {
+        let mut payload = String::new();
+        std::io::stdin().read_to_string(&mut payload)?;
+        // The agent's work goes on whatever happens here.
+        match signs::nudge(agent, &payload) {
+            Ok(Some(answer)) => println!("{answer}"),
+            Ok(None) => {}
+            Err(error) => eprintln!("trodden: {error:#}"),
+        }
         return Ok(ExitCode::SUCCESS);
     }
     let repo = cli.repo.canonicalize().with_context(|| format!("{} is not a folder", cli.repo.display()))?;
@@ -90,7 +120,7 @@ fn main() -> anyhow::Result<ExitCode> {
             }
         }
         Command::Check { file } => return check(&file, &repo),
-        Command::Hook { .. } => unreachable!("handled above"),
+        Command::Hook { .. } | Command::Init { .. } | Command::Nudge { .. } => unreachable!("handled above"),
     }
     Ok(ExitCode::SUCCESS)
 }

@@ -59,13 +59,20 @@ pub fn survey(repo: &Path) -> Survey {
 }
 
 /// `src/lib/Auth.ts`, `**/auth*` and `auth` are one question: where is auth?
-fn subject(kind: Kind, wanted: &str) -> (bool, String) {
+pub fn subject(kind: Kind, wanted: &str) -> (bool, String) {
     let name = Path::new(wanted).file_name().map_or(wanted.into(), |name| name.to_string_lossy());
     let stem = name.split('.').find(|part| !tokens(part).is_empty()).unwrap_or_default();
     let words = tokens(stem).into_iter().collect::<Vec<_>>().join(" ");
     let command = kind == Kind::Command;
     // Without a telling word the guess stands for itself.
     (command, if words.is_empty() || command { wanted.to_owned() } else { words })
+}
+
+/// A folder nearly every project has. What walkers opened next says what they
+/// were after that day, not what the folder is called here.
+fn commonplace(wanted: &str) -> bool {
+    let name = wanted.trim_end_matches(['/', '*']).rsplit('/').next().unwrap_or_default();
+    matches!(name, "src" | "lib" | "libs" | "app" | "apps" | "packages" | "source" | "sources" | "server" | "client" | "components" | "utils" | "test" | "tests" | "docs")
 }
 
 /// The file most of these walkers opened and few of the others did. A file
@@ -128,7 +135,7 @@ fn line(walks: &[Walk], here: &BTreeMap<usize, Vec<&Miss>>, repo: &Path, ghosts:
     let exists = |landing: &String| kind == Kind::Command || repo.join(landing).exists();
     let named = most_common(all().filter_map(|miss| miss.landing.as_deref())).filter(exists);
     let by_crowd = named.is_none();
-    let landing = named.or_else(|| crowd(walks, here).filter(exists));
+    let landing = named.or_else(|| crowd(walks, here).filter(|landing| exists(landing) && !commonplace(&wanted)));
     // One session's spellings are one walk: count its longest, not their sum.
     let cost = |miss: &Miss| {
         let stop = miss.visited.iter().find(|stop| Some(&stop.path) == landing.as_ref());
@@ -216,6 +223,15 @@ mod tests {
         let landings: Vec<_> = found.iter().map(|line| (line.wanted.as_str(), line.landing.as_deref().unwrap(), line.by_crowd)).collect();
         assert_eq!(landings, [("auth.ts", "gatekeeper.ts", true), ("payment.ts", "till.ts", true)], "start.ts is a crossroads");
         assert_eq!(found[0].calls, 6, "the cost runs until the landing");
+    }
+
+    #[test]
+    fn a_commonplace_folder_gets_no_sign() {
+        let dir = repo(&["till.ts"]);
+        let look = |wanted| walk("a", vec![miss(Kind::Path, wanted, None, &["till.ts"])]);
+        let landing = |wanted| lines(&[look(wanted), look(wanted)], dir.path(), &HashSet::new())[0].landing.clone();
+        assert_eq!((landing("src"), landing("web/components/")), (None, None));
+        assert_eq!(landing("src/payment.ts").as_deref(), Some("till.ts"));
     }
 
     #[test]

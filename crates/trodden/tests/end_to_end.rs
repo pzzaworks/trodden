@@ -42,6 +42,23 @@ fn a_shared_guess_becomes_a_sign_that_is_checked() {
     assert_eq!(survey["lines"].as_array().unwrap().len(), 1);
     assert_eq!((&survey["lines"][0]["wanted"], &survey["lines"][0]["landing"]), (&json!("src/auth.js"), &json!("gatekeeper.mjs")));
 
+    let nudge = |payload: Value| -> String {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_trodden"))
+            .env_clear().env("HOME", home.path()).args(["nudge", "--agent", "claude"])
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), payload.to_string().as_bytes()).unwrap();
+        let said = child.wait_with_output().unwrap().stdout;
+        let said: Value = serde_json::from_slice(&said).unwrap_or_default();
+        said["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default().to_owned()
+    };
+    let start = nudge(json!({ "hook_event_name": "SessionStart", "cwd": repo }));
+    assert!(start.contains("- `gatekeeper.mjs` (not `src/auth.js`)"), "{start}");
+    // Another spelling of the same question gets the same answer.
+    let failed = |path: &str| nudge(json!({ "hook_event_name": "PostToolUseFailure", "cwd": repo, "tool_name": "Read", "tool_input": open(path), "error": "File does not exist." }));
+    assert_eq!(failed("lib/Auth.ts"), "- For `lib/Auth.ts`, earlier sessions ended up in `gatekeeper.mjs`.");
+    assert_eq!(failed("src/start.ts"), "- `src/start.ts` is not there; this project has `start.mjs`.");
+    assert_eq!(failed("src/nowhere.ts"), "");
+
     let notes = repo.join("NOTES.md");
     let file = notes.to_str().unwrap();
     std::fs::write(&notes, "# Notes\n\nKeep me.\n").unwrap();

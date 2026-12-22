@@ -199,6 +199,12 @@ fn lone_search(script: &str) -> Option<String> {
     }
 }
 
+/// What the call at `at` looked for and did not find.
+pub fn missed(session: &Session, at: usize, repo: &Path) -> Vec<(Kind, String)> {
+    let EventKind::Call { name, input, .. } = &session.events[at].kind else { return Vec::new() };
+    found_missing(session, at, repo, name, input)
+}
+
 fn found_missing(session: &Session, at: usize, repo: &Path, name: &str, input: &serde_json::Value) -> Vec<(Kind, String)> {
     let Some((text, error)) = session.result_of(at) else { return Vec::new() };
     let cwd = session.cwd_at(at).cloned().unwrap_or_else(|| repo.to_path_buf());

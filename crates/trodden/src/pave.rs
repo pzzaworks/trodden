@@ -13,13 +13,22 @@ const END: &str = "<!-- trodden:end -->";
 
 /// The Markdown block for every line that has a landing.
 pub fn signposts(lines: &[&Line]) -> String {
+    format!("{START}\n## Where things are\n\n{}{END}\n", list(lines))
+}
+
+/// The same list for a hook's answer.
+pub fn plain(lines: &[&Line]) -> String {
+    format!("Where things are:\n{}", list(lines).trim_end())
+}
+
+fn list(lines: &[&Line]) -> String {
     let mut places: BTreeMap<(Kind, &str), Vec<&str>> = BTreeMap::new();
     for line in lines {
         if let Some(landing) = &line.landing {
             places.entry((line.kind, landing)).or_default().push(&line.wanted);
         }
     }
-    let mut out = format!("{START}\n## Where things are\n\n");
+    let mut out = String::new();
     for ((kind, landing), wanted) in places {
         let wanted: Vec<String> = wanted.iter().map(|name| format!("`{}`", name.replace('`', ""))).collect();
         let wanted = wanted.join(", ");
@@ -29,8 +38,6 @@ pub fn signposts(lines: &[&Line]) -> String {
             Kind::Command => format!("- Run `{landing}` (there is no {wanted})\n"),
         });
     }
-    out.push_str(END);
-    out.push('\n');
     out
 }
 

@@ -56,6 +56,7 @@ The failed calls are still in the transcripts. Trodden collects them and writes 
 - **Finds the misses.** Reads of files that do not exist, searches that return nothing, and scripts or make targets that are not defined.
 - **Groups them.** `src/services/payment.js`, `**/payment*` and `**/*payment*` are three ways of asking for one thing.
 - **Watches where sessions went next.** A sign points to the file that sessions with this guess opened and other sessions did not, so it works when the names have nothing in common.
+- **Speaks up at the right moment.** After `trodden init`, agents get the signs as they start, and the way to the right file after a wrong guess.
 - **Checks its own signs.** `trodden check` fails when a sign points to something that has moved.
 - **Stays local.** One binary, no account, no server, no telemetry.
 
@@ -71,7 +72,13 @@ The crate is on [crates.io](https://crates.io/crates/trodden).
 
 ## Quick start
 
-In a repository your agents have worked in:
+Set it up once for the agents on your machine:
+
+```bash
+trodden init                      # or: trodden init --agent claude,codex
+```
+
+Or keep the signs in a file yourself, in a repository your agents have worked in:
 
 ```bash
 trodden survey                    # the guesses agents keep making
@@ -100,9 +107,24 @@ Running it again replaces only what is between the two markers. Read the block b
 | `trodden survey` | Lists the guesses, the most walked first. `--min 3` leaves out guesses fewer sessions made, `--top 10` shows at most ten, `--json` prints JSON |
 | `trodden pave` | Prints the signs. `--write <file>` adds or refreshes them in a file |
 | `trodden check <file>` | Exits with 1 when a sign no longer holds, for example in CI |
+| `trodden init` | Adds the hooks to the agents on this machine. `--agent claude,codex` picks some, `--remove` takes them out again |
+| `trodden nudge --agent <name>` | The hook that answers as a session starts and after a wrong guess |
 | `trodden hook --agent <name>` | Records a tool call, for agents without a readable log |
 
 `--repo <path>` looks at another repository than the current folder.
+
+### Set up your agents
+
+`trodden init` finds Claude Code, Codex, OpenCode, Gemini, Qwen, Droid, CodeBuddy, Cursor and Copilot, and adds its hooks to their own settings. Your other hooks stay as they are, and running it again changes nothing.
+
+- **As a session starts**, the agent gets the signs that at least two earlier sessions agree on. They refresh themselves once a day, and nothing is written into your repository.
+- **After a wrong guess**, it reads where earlier sessions ended up, or which files here carry the same name:
+
+  ```text
+  - For `src/auth.js`, earlier sessions ended up in `server/gate.mjs`.
+  ```
+
+Codex asks you to trust new hooks: open `/hooks` there once. Restart OpenCode after `init`. Droid and CodeBuddy run no hook after a failed call, so there you get the signs at the start.
 
 ## Supported agents
 
@@ -133,6 +155,15 @@ A small shop with unusual file names, four questions, two agents (Claude Code wi
 | The question without a sign | 18 | 14 | 1 of 4 | 2 of 4 |
 
 This is 32 sessions on a toy repository, with stale paths put in the questions on purpose, and part of the drop in calls is chance. In well-kept projects with ordinary names we saw far fewer misses. Full write-up: [Desire lines in code](https://trodden.pzza.works/research/desire-lines).
+
+With the hooks of `trodden init`, Claude Code with Haiku answered the same four questions in 48 more sessions, half of them without hooks:
+
+| | Calls without | Calls with | Seconds without | Seconds with |
+| --- | --- | --- | --- | --- |
+| Questions that got a sign | 77 | 33 | 8.3 | 4.5 |
+| Questions that got none | 25 | 26 | 4.8 | 4.5 |
+
+The answers were equally right on both sides: the signs save the walk. Full write-up: [Talking signs](https://trodden.pzza.works/research/talking-signs).
 
 ## When to use it
 
