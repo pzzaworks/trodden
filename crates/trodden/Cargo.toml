@@ -1,12 +1,20 @@
 [package]
 name = "trodden"
+description = "Finds the files coding agents wrongly expect in a codebase, and puts up signs to the real ones"
+repository = "https://github.com/pzzaworks/trodden"
+homepage = "https://trodden.pzza.works"
+documentation = "https://trodden.pzza.works/guide"
+readme = "../../README.md"
+keywords = ["ai-agents", "coding-agent", "claude-code", "codex", "transcripts"]
+categories = ["development-tools", "command-line-utilities"]
+authors.workspace = true
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-agent-sessions = { version = "0.1.0", path = "../sessions" }
+agent-sessions = { package = "pzzaworks-agent-sessions", version = "0.1.0", path = "../sessions" }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 regex = "1.13.2"

@@ -62,9 +62,7 @@ The failed calls are still in the transcripts. Trodden collects them and writes 
 You need Rust 1.90 or newer:
 
 ```bash
-git clone https://github.com/pzzaworks/trodden.git
-cd trodden
-cargo install --path crates/trodden
+cargo install trodden
 ```
 
 ## Quick start
@@ -146,6 +144,9 @@ It has little to do when your files are where everyone expects them: in well-kep
 ## Development
 
 ```bash
+git clone https://github.com/pzzaworks/trodden.git
+cd trodden
+
 cargo build
 cargo test
 cargo clippy --all-targets
