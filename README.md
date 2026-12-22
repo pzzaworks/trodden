@@ -70,12 +70,6 @@ cargo install trodden
 
 The crate is on [crates.io](https://crates.io/crates/trodden).
 
-`init` and `nudge` are newer than the release there. Until the next one, install from this repository to get them:
-
-```bash
-cargo install --git https://github.com/pzzaworks/trodden trodden
-```
-
 ## Quick start
 
 Set it up once for the agents on your machine:
