@@ -123,7 +123,7 @@ fn print(survey: &Survey, top: usize, min: usize) {
             println!("      also {}", line.also.iter().take(4).cloned().collect::<Vec<_>>().join("  "));
         }
         let crowd = if line.by_crowd { " (by crowd)" } else { "" };
-        let landing = line.landing.as_deref().unwrap_or("nobody arrived");
+        let landing = line.landing.as_deref().unwrap_or("no landing they share");
         println!("      -> {landing}{crowd}  {} calls, ~{} tokens read", line.calls, line.bytes / 4);
     }
     let rest = survey.lines.len().saturating_sub(top);

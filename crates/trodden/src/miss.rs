@@ -126,6 +126,11 @@ fn inside(repo: &Path, cwd: &Path, path: &str) -> Option<String> {
     ours.then_some(relative)
 }
 
+/// Whether a name search leaves nothing open: a path, without wildcards.
+fn exact(pattern: &str) -> bool {
+    pattern.contains('/') && !pattern.contains(['*', '?', '[', '{'])
+}
+
 /// The words in a name: `useAuthToken.ts` and `auth-token` share two.
 pub fn tokens(text: &str) -> BTreeSet<String> {
     const EMPTY: &[&str] = &[
@@ -205,6 +210,11 @@ fn found_missing(session: &Session, at: usize, repo: &Path, name: &str, input: &
                 if short && (error || !text.contains('\n')) && NOT_FOUND.is_match(text) {
                     out.extend(inside(repo, &cwd, &path).map(|path| (Kind::Path, path)));
                 }
+            }
+            // Asking for one exact path by name is opening it, more politely.
+            Action::Search { pattern, path, names: true } if exact(&pattern) => {
+                let missed = inside(repo, &path.map_or_else(|| cwd.clone(), |path| cwd.join(path)), &pattern).filter(|wanted| !repo.join(wanted).exists());
+                out.extend(missed.filter(|_| NOTHING.is_match(text) || NOT_FOUND.is_match(text)).map(|wanted| (Kind::Path, wanted)));
             }
             Action::Search { pattern, path, .. } => {
                 // A search inside a file that is not there misses the file.
@@ -432,6 +442,18 @@ mod tests {
             std::fs::write(path, "x").unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn a_path_asked_for_by_name_counts_even_when_the_prompt_named_it() {
+        let dir = repo();
+        let mut script = Script::new(dir.path());
+        script.0.push(Event { cwd: None, at: None, kind: EventKind::User("Open src/middleware/auth.js".into()) });
+        let found = script
+            .call("glob", json!({"pattern": "src/middleware/auth.js"}), "No files found", false)
+            .call("glob", json!({"pattern": "server/session/auth-guard.ts"}), "No files found", false)
+            .misses();
+        assert_eq!(found.iter().map(|miss| (miss.kind, miss.wanted.as_str())).collect::<Vec<_>>(), [(Kind::Path, "src/middleware/auth.js")]);
     }
 
     #[test]
