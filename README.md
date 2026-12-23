@@ -53,20 +53,36 @@ The failed calls are still in the transcripts. Trodden collects them and writes 
 
 ## Features
 
-- **Finds the misses.** Reads of files that do not exist, searches that return nothing, and scripts or make targets that are not defined.
+- **Finds the misses.** Reads of files that do not exist and searches that return nothing.
+- **Learns wrong commands.** `npm start` fails because there is no such script, `npm run serve` works: when two sessions made the same correction, it becomes a sign. A test that fails because of the code teaches nothing.
 - **Groups them.** `src/services/payment.js`, `**/payment*` and `**/*payment*` are three ways of asking for one thing.
 - **Watches where sessions went next.** A sign points to the file that sessions with this guess opened and other sessions did not, so it works when the names have nothing in common.
-- **Speaks up at the right moment.** After `trodden init`, agents get the signs as they start, and the way to the right file after a wrong guess.
-- **Checks its own signs.** `trodden check` fails when a sign points to something that has moved.
+- **Speaks up at the right moment.** After `trodden init`, agents get the signs as they start, and the way to the right file or command after a wrong guess.
+- **Knows moved files from the first day.** Git remembers renames, so an agent that asks for an old path hears the new one before any session got lost there.
+- **Checks its own signs.** Every sign says how many sessions stand behind it. `trodden check` fails when its file or script is gone, and `trodden pave --write` takes it out.
 - **Stays local.** One binary, no account, no server, no telemetry.
 
 ## Installation
 
-You need Rust 1.90 or newer:
+With Node.js 20 or newer, on macOS or Linux:
+
+```bash
+npm install -g @pzzaworks/trodden
+```
+
+With Homebrew:
+
+```bash
+brew install pzzaworks/tap/trodden
+```
+
+Or with Rust 1.90 or newer:
 
 ```bash
 cargo install trodden
 ```
+
+To try it once, `npx @pzzaworks/trodden survey` is enough.
 
 The crate is on [crates.io](https://crates.io/crates/trodden).
 
@@ -86,29 +102,28 @@ trodden pave                      # print the signs
 trodden pave --write NOTES.md     # write them into a file your agent loads
 ```
 
-The signs are a few lines of Markdown:
+The signs are a few lines of Markdown, here from three sessions in a copy of the [shop](https://github.com/pzzaworks/trodden/tree/main/experiments/shop):
 
 ```markdown
 <!-- trodden:start -->
 ## Where things are
 
-- `server/gate/gatekeeper.mjs` (not `src/middleware/auth.js`)
-- `server/money/till.mjs` (not `src/services/payment.js`)
-- `server/post/courier.mjs` (not `src/lib/email.js`)
+- `server/gate/gatekeeper.mjs` (not `src/middleware/auth.js`; 2 sessions)
+- Run `npm run serve` (not `npm start`; 2 sessions)
 <!-- trodden:end -->
 ```
 
-Running it again replaces only what is between the two markers. Read the block before you commit it: if everybody settled for the wrong file, the sign will send others there.
+Running it again replaces only what is between the two markers. When there is nothing to write, the signs in the file stay, except those that no longer hold. Read the block before you commit it: if everybody settled for the wrong file, the sign will send others there.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `trodden survey` | Lists the guesses, the most walked first. `--min 3` leaves out guesses fewer sessions made, `--top 10` shows at most ten, `--json` prints JSON |
+| `trodden survey` | Lists the wrong guesses and commands, the most walked first. `--min 3` leaves out guesses fewer sessions made, `--top 10` shows at most ten, `--json` prints JSON |
 | `trodden pave` | Prints the signs. `--write <file>` adds or refreshes them in a file |
-| `trodden check <file>` | Exits with 1 when a sign no longer holds, for example in CI |
+| `trodden check <file>` | Exits with 1 and names the signs that no longer hold, for example in CI |
 | `trodden init` | Adds the hooks to the agents on this machine. `--agent claude,codex` picks some, `--remove` takes them out again |
-| `trodden nudge --agent <name>` | The hook that answers as a session starts and after a wrong guess |
+| `trodden nudge --agent <name>` | The hook that answers as a session starts and after a wrong guess or command |
 | `trodden hook --agent <name>` | Records a tool call, for agents without a readable log |
 
 `--repo <path>` looks at another repository than the current folder.
@@ -118,10 +133,12 @@ Running it again replaces only what is between the two markers. Read the block b
 `trodden init` finds Claude Code, Codex, OpenCode, Gemini, Qwen, Droid, CodeBuddy, Cursor and Copilot, and adds its hooks to their own settings. Your other hooks stay as they are, and running it again changes nothing.
 
 - **As a session starts**, the agent gets the signs that at least two earlier sessions agree on. They refresh themselves once a day, and nothing is written into your repository.
-- **After a wrong guess**, it reads where earlier sessions ended up, or which files here carry the same name:
+- **After a wrong guess**, it reads where git saw the file go, where earlier sessions ended up, or which files here carry the same name. After a wrong command, it reads what worked:
 
   ```text
-  - For `src/auth.js`, earlier sessions ended up in `server/gate.mjs`.
+  - `src/lib/mailer.mjs` moved to `server/post/courier.mjs`.
+  - For `src/middleware/auth.js`, earlier sessions ended up in `server/gate/gatekeeper.mjs`.
+  - `npm start` does not work here; earlier sessions ran `npm run serve` instead.
   ```
 
 Codex asks you to trust new hooks: open `/hooks` there once. Restart OpenCode after `init`. Droid and CodeBuddy run no hook after a failed call, so there you get the signs at the start.
@@ -140,10 +157,43 @@ For an agent without a readable log, have it run `trodden hook --agent <name>` a
 ## How it works
 
 1. **Read the transcripts.** Every session of a supported agent that worked in this repository.
-2. **Find the misses.** A read of a path that is not there, a search that matched nothing, a script the project does not define.
+2. **Find the misses.** A read of a path that is not there, a search that matched nothing, a command that could not work here.
 3. **Group them.** `src/lib/Auth.ts`, `**/auth*` and `auth` are one question: where is auth?
-4. **Find the landing.** The file that answers by name, or else the one most of these sessions opened and few of the others did. A file everybody opens is a crossroads, not an answer.
+4. **Find the landing.** The file git says it moved to, the file that answers by name, or else the one most of these sessions opened and few of the others did. A file everybody opens is a crossroads, not an answer.
 5. **Put up the signs.** `trodden pave` prints them, or keeps them up to date in a file you choose.
+
+### Commands
+
+A command counts as wrong only when the output says so: no such script or target, command not found, no such flag, or another package manager than the project wants. It gets a sign when all of this is true:
+
+- At least two sessions went on to the same other command, it does the same work, and most sessions that found an answer agree on it. This holds for `--min 1` too.
+- That other command worked. Behind a pipe or a `;`, where the exit code is hidden, its output must show no trouble.
+- The wrong command did not run in any session after it had failed.
+
+A sign holds only the name of a command: the tool, the script, the package or folder, and for a wrong flag the name of that flag. Variables, values and all other arguments are left out, and a name that looks like a key or an address gets no sign.
+
+### Moved files
+
+Trodden compares the last 3000 commits, for at most 3 seconds, and follows each rename to a path that exists today. A folder counts as moved when at least two files left it and all of them went to the same place. Moves are told at the moment an agent asks for the old path. They become a sign only when sessions got lost there:
+
+```text
+$ trodden survey
+0 sessions (none)
+No guess was made by 2 or more sessions. Try --min 1.
+Git knows the new place of 1 moved path. After `trodden init`, an agent that asks for an old one is told.
+```
+
+### Signs that expire
+
+`trodden check` looks for the file, or for the script in `package.json`, the Makefile, the justfile or the Taskfile, and also reports a guess that is right by now:
+
+```text
+$ trodden check NOTES.md
+server/gate/gatekeeper.mjs is gone
+npm run serve is gone
+```
+
+`survey`, `pave` and the hooks leave such signs out by themselves. For commands that no file in the repository defines, such as `uv run pytest`, `check` has nothing to compare and does not report them.
 
 ## Results
 
@@ -169,7 +219,7 @@ The answers were equally right on both sides: the signs save the walk. Full writ
 
 Use Trodden when several agents or people work in one repository, when its layout or names are your own, or after a large move, when agents still remember the old layout.
 
-It has little to do when your files are where everyone expects them: in well-kept projects with ordinary names we saw far fewer misses. It also needs a history, so run it after some sessions, not on the first day.
+It has little to do when your files are where everyone expects them: in well-kept projects with ordinary names we saw far fewer misses. On the first day it only knows the files git has seen move; the rest comes after some sessions.
 
 ## Documentation
 

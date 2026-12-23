@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "pzzaworks-agent-sessions"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "rayon",
@@ -611,7 +611,7 @@ dependencies = [
 
 [[package]]
 name = "trodden"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",

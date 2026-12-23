@@ -10,7 +10,7 @@ use regex::Regex;
 use serde::Serialize;
 
 /// How many tool calls after a miss may still count as the same search.
-const WINDOW: usize = 12;
+pub const WINDOW: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -19,7 +19,7 @@ pub enum Kind {
     Path,
     /// A search that matched nothing.
     Search,
-    /// A script or target the project does not define.
+    /// A command that could not work here; see [`crate::slip`].
     Command,
 }
 
@@ -35,7 +35,7 @@ pub struct Stop {
 pub struct Miss {
     pub kind: Kind,
     pub wanted: String,
-    /// The file or command that answers it by name.
+    /// The file that answers it by name.
     pub landing: Option<String>,
     /// Every file opened on the way, with the calls and bytes spent by then.
     pub visited: Vec<Stop>,
@@ -58,21 +58,6 @@ static MISSING_PATH: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 
 static MISSING_GLOB: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)no matches found: (\S+)").expect("a valid pattern"));
 
-static MISSING_COMMAND: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    [
-        r#"Missing script: "?([\w:.@/-]+)"?"#,
-        r#"Script not found "([\w:.@/-]+)""#,
-        r#"Couldn't find a script named "([\w:.@/-]+)""#,
-        r"No rule to make target ['`]([\w:./-]+)'",
-        r"[Jj]ustfile does not contain recipe [`']([\w:./-]+)[`']",
-        r"no (?:test|bin|example|bench) target named `([\w-]+)`",
-        r#"Task "([\w:./-]+)" (?:does not exist|not found)"#,
-    ]
-    .iter()
-    .map(|pattern| Regex::new(pattern).expect("a valid pattern"))
-    .collect()
-});
-
 static NOT_FOUND: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(does not exist|no such file|file not found|not found:|not found at|ENOENT|cannot find|path not found)").expect("a valid pattern")
 });
@@ -83,7 +68,7 @@ static NOTHING: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Resolves `.` and `..` without touching the disk.
-fn normalize(path: &Path) -> PathBuf {
+pub fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
@@ -98,7 +83,7 @@ fn normalize(path: &Path) -> PathBuf {
 }
 
 /// The folder a `cd` leads to, unless only the shell could have known.
-fn folder(cwd: &Path, cd: Option<&str>) -> Option<PathBuf> {
+pub fn folder(cwd: &Path, cd: Option<&str>) -> Option<PathBuf> {
     let Some(cd) = cd else { return Some(cwd.to_path_buf()) };
     if cd.contains(['$', '`', '*']) || cd == "-" {
         return None;
@@ -168,7 +153,7 @@ fn affinity(wanted: &str, landing: &str) -> usize {
 }
 
 // A pattern this long without a word break is a key or a hash, not a question.
-fn looks_secret(pattern: &str) -> bool {
+pub fn looks_secret(pattern: &str) -> bool {
     pattern.split(|c: char| !c.is_ascii_alphanumeric()).any(|run| run.len() >= 24 && run.chars().any(|c| c.is_ascii_digit()))
 }
 
@@ -261,9 +246,6 @@ fn found_missing(session: &Session, at: usize, repo: &Path, name: &str, input: &
                         out.push((Kind::Search, hit[1].to_owned()));
                     }
                 }
-                for pattern in MISSING_COMMAND.iter() {
-                    out.extend(pattern.captures_iter(text).map(|hit| (Kind::Command, hit[1].to_owned())));
-                }
                 if NOTHING.is_match(text) {
                     out.extend(lone_search(&command).map(|pattern| (Kind::Search, plain(&pattern))));
                 }
@@ -301,28 +283,6 @@ fn opened(session: &Session, at: usize, repo: &Path) -> Vec<String> {
     }
     out.retain(|path| !made.contains(path) && repo.join(path).is_file());
     out
-}
-
-/// The next command of the same runner that did exist (`pnpm test`).
-fn ran(session: &Session, at: usize, wanted: &str) -> Option<String> {
-    const RUNNERS: &[&str] = &["pnpm", "npm", "yarn", "bun", "make", "just", "cargo", "task", "turbo"];
-    let EventKind::Call { name, input, .. } = &session.events[at].kind else { return None };
-    let (text, _) = session.result_of(at)?;
-    if MISSING_COMMAND.iter().any(|pattern| pattern.is_match(text)) {
-        return None;
-    }
-    actions(name, input).into_iter().find_map(|action| {
-        let Action::Shell { command } = action else { return None };
-        let commands = shell::parse(&command).0;
-        let hit = commands.iter().find(|command| {
-            RUNNERS.contains(&command.words[0].as_str())
-                && command.words.len() > 1
-                && !command.words.iter().any(|word| word == wanted)
-                && (affinity(wanted, &command.words[1..].join(" ")) > 0
-                    || command.words.iter().any(|word| wanted.starts_with(word.as_str()) && word.len() > 2))
-        })?;
-        Some(hit.words.iter().take_while(|word| !word.contains(['>', '&'])).take(4).cloned().collect::<Vec<_>>().join(" "))
-    })
 }
 
 /// Every miss in a session that concerns `repo`.
@@ -377,7 +337,7 @@ fn follow(session: &Session, at: usize, repo: &Path, kind: Kind, wanted: String)
     let first = session.result_of(at).map_or(0, |(text, _)| text.len());
     let mut bytes = first;
     // The same call may have opened the right file beside the wrong one.
-    let here = if kind == Kind::Command { Vec::new() } else { opened(session, at, repo) };
+    let here = opened(session, at, repo);
     let mut visited: Vec<Stop> = here.into_iter().map(|path| Stop { path, calls, bytes }).collect();
     for next in at + 1..session.events.len() {
         match &session.events[next].kind {
@@ -386,15 +346,9 @@ fn follow(session: &Session, at: usize, repo: &Path, kind: Kind, wanted: String)
                 if calls > WINDOW {
                     break;
                 }
-                if kind == Kind::Command {
-                    if let Some(command) = ran(session, next, &wanted) {
-                        return Miss { kind, wanted, landing: Some(command), visited, calls, bytes };
-                    }
-                } else {
-                    for path in opened(session, next, repo) {
-                        if !visited.iter().any(|stop| stop.path == path) {
-                            visited.push(Stop { path, calls, bytes });
-                        }
+                for path in opened(session, next, repo) {
+                    if !visited.iter().any(|stop| stop.path == path) {
+                        visited.push(Stop { path, calls, bytes });
                     }
                 }
                 calls += 1;
@@ -535,18 +489,6 @@ mod tests {
             .call("Write", json!({"file_path": "docs/plan.md", "content": "x"}), "ok", false)
             .misses();
         assert!(found.is_empty());
-    }
-
-    #[test]
-    fn guessed_scripts_land_on_real_ones() {
-        let dir = repo();
-        let found = Script::new(dir.path())
-            .call("Bash", json!({"command": "pnpm test:unit"}), "ERR_PNPM_NO_SCRIPT  Missing script: test:unit", true)
-            .call("Bash", json!({"command": "cat package.json"}), "{}", false)
-            .call("Bash", json!({"command": "pnpm test 2>&1 | tail"}), "ok", false)
-            .misses();
-        assert_eq!(found[0].kind, Kind::Command);
-        assert_eq!(found[0].landing.as_deref(), Some("pnpm test"));
     }
 
     #[test]

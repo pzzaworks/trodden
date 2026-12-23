@@ -1,6 +1,6 @@
 [package]
 name = "trodden"
-version = "0.2.0"
+version = "0.3.0"
 description = "Finds the files coding agents wrongly expect in a codebase, and puts up signs to the real ones"
 repository = "https://github.com/pzzaworks/trodden"
 homepage = "https://trodden.pzza.works"
@@ -14,7 +14,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-agent-sessions = { package = "pzzaworks-agent-sessions", version = "0.2.0", path = "../sessions" }
+agent-sessions = { package = "pzzaworks-agent-sessions", version = "0.2.1", path = "../sessions" }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 ignore = "0.4.35"

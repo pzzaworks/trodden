@@ -8,6 +8,9 @@ use agent_sessions::map_sessions;
 use serde::Serialize;
 
 use crate::miss::{Kind, Miss, footprint, misses, tokens};
+use crate::moves::moves;
+use crate::order::{stands, works_again};
+use crate::slip::{Run, Slip, When, slips};
 
 /// One thing agents wanted, walked by one or more sessions.
 #[derive(Debug, Serialize)]
@@ -18,9 +21,16 @@ pub struct Line {
     /// Other spellings of the same guess.
     pub also: Vec<String>,
     pub landing: Option<String>,
+    /// The landing is where git says the wanted path went.
+    pub moved: bool,
     /// The landing shares no word with the guess: only the crowd shows it.
     pub by_crowd: bool,
+    /// Sessions that made the guess. For a command with a landing, only those
+    /// that made this very correction.
     pub sessions: usize,
+    /// Which sessions these are, to count them once across lines.
+    #[serde(skip)]
+    pub walkers: BTreeSet<usize>,
     pub agents: BTreeSet<String>,
     /// Extra tool calls spent, over all sessions.
     pub calls: usize,
@@ -35,6 +45,13 @@ pub struct Survey {
     pub unreadable: usize,
     pub agents: BTreeMap<String, usize>,
     pub lines: Vec<Line>,
+    /// Old paths whose place today git knows, wanted by an agent or not.
+    #[serde(serialize_with = "count")]
+    pub moves: BTreeMap<String, String>,
+}
+
+fn count<S: serde::Serializer>(moves: &BTreeMap<String, String>, to: S) -> Result<S::Ok, S::Error> {
+    to.serialize_u64(moves.len() as u64)
 }
 
 /// One session's misses, and every file it opened.
@@ -42,20 +59,24 @@ struct Walk {
     agent: String,
     misses: Vec<Miss>,
     footprint: BTreeSet<String>,
+    slips: Vec<Slip>,
+    runs: Vec<Run>,
 }
 
 pub fn survey(repo: &Path) -> Survey {
     let (walks, unreadable) = map_sessions(repo, |session| {
-        let walk = Walk { agent: session.agent.clone(), misses: misses(session, repo), footprint: footprint(session, repo) };
+        let (slips, runs) = slips(session, repo);
+        let walk = Walk { agent: session.agent.clone(), misses: misses(session, repo), footprint: footprint(session, repo), slips, runs };
         // A session that only stood above the repository says nothing about it.
         let inside = session.cwd.as_deref().is_some_and(|cwd| cwd.starts_with(repo));
-        (inside || !walk.misses.is_empty()).then_some(walk)
+        (inside || !walk.misses.is_empty() || !walk.slips.is_empty()).then_some(walk)
     });
     let mut agents = BTreeMap::new();
     for walk in &walks {
         *agents.entry(walk.agent.clone()).or_default() += 1;
     }
-    Survey { sessions: walks.len(), unreadable, agents, lines: lines(&walks, repo, &deleted(repo)) }
+    let moves = moves(repo);
+    Survey { sessions: walks.len(), unreadable, agents, lines: lines(&walks, repo, &deleted(repo), &moves), moves }
 }
 
 /// `src/lib/Auth.ts`, `**/auth*` and `auth` are one question: where is auth?
@@ -110,7 +131,67 @@ fn most_common<'a>(names: impl Iterator<Item = &'a str>) -> Option<String> {
     counts.into_iter().rev().max_by_key(|(_, count)| *count).map(|(name, _)| name.to_owned())
 }
 
-fn lines(walks: &[Walk], repo: &Path, ghosts: &HashSet<String>) -> Vec<Line> {
+/// The commands that were wrong, each with the one command that most of the
+/// sessions used instead. Two sessions have to agree on it: a wrong command is
+/// run, not only read, so one session is not enough even for `--min 1`.
+fn commands(walks: &[Walk], repo: &Path) -> Vec<Line> {
+    let mut groups: BTreeMap<&str, BTreeMap<usize, &Slip>> = BTreeMap::new();
+    let mut seen = HashSet::new();
+    for (at, walk) in walks.iter().enumerate() {
+        for slip in &walk.slips {
+            // A resumed session starts with a copy of the earlier one.
+            if slip.when.time.as_ref().is_none_or(|time| seen.insert((slip.call.as_str(), time.as_str()))) {
+                groups.entry(&slip.wanted).or_default().insert(at, slip);
+            }
+        }
+    }
+    groups.into_iter().filter(|(wanted, here)| !ran_later(walks, wanted, here)).filter_map(|(wanted, here)| command(walks, wanted, here, repo)).collect()
+}
+
+/// Whether the command did run after it had failed. Then it was the moment
+/// that was wrong, not the command. A log without times counts as later.
+fn ran_later(walks: &[Walk], wanted: &str, here: &BTreeMap<usize, &Slip>) -> bool {
+    let later = |walk: usize, run: &When| {
+        here.iter().any(|(at, slip)| match (&run.time, &slip.when.time) {
+            _ if *at == walk => run.at > slip.when.at,
+            (Some(run), Some(slip)) => run > slip,
+            _ => true,
+        })
+    };
+    walks.iter().enumerate().any(|(at, walk)| walk.runs.iter().any(|run| run.names.iter().any(|name| name == wanted) && later(at, &run.when)))
+}
+
+fn command(walks: &[Walk], wanted: &str, mut here: BTreeMap<usize, &Slip>, repo: &Path) -> Option<Line> {
+    let mut votes: BTreeMap<&str, usize> = BTreeMap::new();
+    for landing in here.values().filter_map(|slip| slip.landing.as_deref()) {
+        *votes.entry(landing).or_default() += 1;
+    }
+    let all: usize = votes.values().sum();
+    let landing = votes.into_iter().find(|(_, count)| *count >= 2 && count * 2 > all).map(|(landing, _)| landing.to_owned());
+    if works_again(wanted, landing.as_deref(), repo) {
+        return None;
+    }
+    let landing = landing.filter(|landing| stands(landing, repo));
+    if landing.is_some() {
+        here.retain(|_, slip| slip.landing == landing);
+    }
+    Some(Line {
+        kind: Kind::Command,
+        wanted: wanted.to_owned(),
+        also: Vec::new(),
+        landing,
+        moved: false,
+        by_crowd: false,
+        sessions: here.len(),
+        agents: here.keys().map(|at| walks[*at].agent.clone()).collect(),
+        calls: here.values().map(|slip| slip.calls).sum(),
+        bytes: here.values().map(|slip| slip.bytes).sum(),
+        walkers: here.into_keys().collect(),
+        ghost: false,
+    })
+}
+
+fn lines(walks: &[Walk], repo: &Path, ghosts: &HashSet<String>, moves: &BTreeMap<String, String>) -> Vec<Line> {
     let mut groups: BTreeMap<(bool, String), BTreeMap<usize, Vec<&Miss>>> = BTreeMap::new();
     for (at, walk) in walks.iter().enumerate() {
         for miss in &walk.misses {
@@ -121,19 +202,23 @@ fn lines(walks: &[Walk], repo: &Path, ghosts: &HashSet<String>) -> Vec<Line> {
             groups.entry(subject(miss.kind, &miss.wanted)).or_default().entry(at).or_default().push(miss);
         }
     }
-    let mut out: Vec<Line> = groups.into_values().filter_map(|here| line(walks, &here, repo, ghosts)).collect();
+    let mut out: Vec<Line> = groups.into_values().filter_map(|here| line(walks, &here, repo, ghosts, moves)).collect();
+    out.extend(commands(walks, repo));
     out.sort_by(|a, b| (b.sessions, b.landing.is_some(), b.calls).cmp(&(a.sessions, a.landing.is_some(), a.calls)).then_with(|| a.wanted.cmp(&b.wanted)));
     out
 }
 
-fn line(walks: &[Walk], here: &BTreeMap<usize, Vec<&Miss>>, repo: &Path, ghosts: &HashSet<String>) -> Option<Line> {
+fn line(walks: &[Walk], here: &BTreeMap<usize, Vec<&Miss>>, repo: &Path, ghosts: &HashSet<String>, moves: &BTreeMap<String, String>) -> Option<Line> {
     let all = || here.values().flatten();
     // A real path says more than a pattern, so paths name the line.
     let kind = all().map(|miss| miss.kind).min()?;
     let wanted = most_common(all().filter(|miss| miss.kind == kind).map(|miss| miss.wanted.as_str()))?;
     let also: BTreeSet<&str> = all().map(|miss| miss.wanted.as_str()).filter(|name| *name != wanted).collect();
-    let exists = |landing: &String| kind == Kind::Command || repo.join(landing).exists();
-    let named = most_common(all().filter_map(|miss| miss.landing.as_deref())).filter(exists);
+    let exists = |landing: &String| repo.join(landing).exists();
+    // What git saw is surer than where the sessions went.
+    let moved = moves.get(&wanted).filter(|_| kind == Kind::Path).cloned();
+    let was_moved = moved.is_some();
+    let named = moved.or_else(|| most_common(all().filter_map(|miss| miss.landing.as_deref())).filter(exists));
     let by_crowd = named.is_none();
     let landing = named.or_else(|| crowd(walks, here).filter(|landing| exists(landing) && !commonplace(&wanted)));
     // One session's spellings are one walk: count its longest, not their sum.
@@ -145,7 +230,9 @@ fn line(walks: &[Walk], here: &BTreeMap<usize, Vec<&Miss>>, repo: &Path, ghosts:
     let (calls, bytes) = costs.fold((0, 0), |sum, cost| (sum.0 + cost.0, sum.1 + cost.1));
     Some(Line {
         ghost: all().any(|miss| miss.kind == Kind::Path && ghosts.contains(&miss.wanted)),
+        moved: was_moved,
         by_crowd: by_crowd && landing.is_some(),
+        walkers: here.keys().copied().collect(),
         also: also.into_iter().map(str::to_owned).collect(),
         sessions: here.len(),
         agents: here.keys().map(|at| walks[*at].agent.clone()).collect(),
@@ -186,7 +273,7 @@ mod tests {
 
     fn walk(agent: &str, misses: Vec<Miss>) -> Walk {
         let footprint = misses.iter().flat_map(|miss| &miss.visited).map(|stop| stop.path.clone()).collect();
-        Walk { agent: agent.into(), misses, footprint }
+        Walk { agent: agent.into(), misses, footprint, slips: Vec::new(), runs: Vec::new() }
     }
 
     fn repo(files: &[&str]) -> tempfile::TempDir {
@@ -206,8 +293,7 @@ mod tests {
                 walk("codex", vec![miss(Kind::Search, "**/auth*", None, &[]), miss(Kind::Path, "src/auth.ts", None, &[])]),
             ],
             dir.path(),
-            &HashSet::from(["src/auth.ts".to_owned()]),
-        );
+            &HashSet::from(["src/auth.ts".to_owned()]), &BTreeMap::new());
         assert_eq!(found.len(), 1, "a guess that exists now is dropped");
         assert_eq!((found[0].wanted.as_str(), found[0].sessions, found[0].agents.len()), ("src/auth.ts", 2, 2));
         assert_eq!(found[0].also, ["**/auth*"]);
@@ -219,7 +305,7 @@ mod tests {
         let dir = repo(&["gatekeeper.ts", "till.ts", "start.ts"]);
         let auth = || walk("a", vec![miss(Kind::Path, "auth.ts", None, &["start.ts", "gatekeeper.ts"])]);
         let pay = || walk("b", vec![miss(Kind::Path, "payment.ts", None, &["start.ts", "till.ts"])]);
-        let found = lines(&[auth(), pay(), auth(), pay()], dir.path(), &HashSet::new());
+        let found = lines(&[auth(), pay(), auth(), pay()], dir.path(), &HashSet::new(), &BTreeMap::new());
         let landings: Vec<_> = found.iter().map(|line| (line.wanted.as_str(), line.landing.as_deref().unwrap(), line.by_crowd)).collect();
         assert_eq!(landings, [("auth.ts", "gatekeeper.ts", true), ("payment.ts", "till.ts", true)], "start.ts is a crossroads");
         assert_eq!(found[0].calls, 6, "the cost runs until the landing");
@@ -229,7 +315,7 @@ mod tests {
     fn a_commonplace_folder_gets_no_sign() {
         let dir = repo(&["till.ts"]);
         let look = |wanted| walk("a", vec![miss(Kind::Path, wanted, None, &["till.ts"])]);
-        let landing = |wanted| lines(&[look(wanted), look(wanted)], dir.path(), &HashSet::new())[0].landing.clone();
+        let landing = |wanted| lines(&[look(wanted), look(wanted)], dir.path(), &HashSet::new(), &BTreeMap::new())[0].landing.clone();
         assert_eq!((landing("src"), landing("web/components/")), (None, None));
         assert_eq!(landing("src/payment.ts").as_deref(), Some("till.ts"));
     }
@@ -237,7 +323,52 @@ mod tests {
     #[test]
     fn one_walker_is_no_crowd() {
         let dir = repo(&["gatekeeper.ts"]);
-        let found = lines(&[walk("a", vec![miss(Kind::Path, "auth.ts", None, &["gatekeeper.ts"])])], dir.path(), &HashSet::new());
+        let found = lines(&[walk("a", vec![miss(Kind::Path, "auth.ts", None, &["gatekeeper.ts"])])], dir.path(), &HashSet::new(), &BTreeMap::new());
         assert_eq!(found[0].landing, None);
+    }
+
+    /// A session that slipped at its start and ran something before or after.
+    fn slipped(wanted: &str, landing: Option<&str>, time: &str, ran: &[(&str, &str)]) -> Walk {
+        let when = |at: usize, time: &str| When { at, time: Some(time.into()) };
+        let slip = Slip { wanted: wanted.into(), landing: landing.map(Into::into), calls: 2, bytes: 10, when: when(5, time), call: format!("call-{time}") };
+        let runs = ran.iter().map(|(name, time)| Run { names: vec![(*name).into()], when: when(if *time > slip.when.time.as_deref().unwrap() { 9 } else { 1 }, time) }).collect();
+        Walk { agent: "a".into(), misses: Vec::new(), footprint: BTreeSet::new(), slips: vec![slip], runs }
+    }
+
+    fn answers(walks: &[Walk], repo: &Path) -> Vec<(String, Option<String>, usize)> {
+        commands(walks, repo).into_iter().map(|line| (line.wanted, line.landing, line.sessions)).collect()
+    }
+
+    #[test]
+    fn a_correction_needs_two_sessions_that_agree() {
+        let dir = repo(&[]);
+        let npm = |landing, time| slipped("npm test", Some(landing), time, &[]);
+        let to = |landing: Option<&str>, sessions| vec![("npm test".to_owned(), landing.map(str::to_owned), sessions)];
+        std::fs::write(dir.path().join("package.json"), r#"{"scripts":{"test:unit":"x","test:all":"x"}}"#).unwrap();
+        assert_eq!(answers(&[npm("pnpm test:unit", "1")], dir.path()), to(None, 1));
+        assert_eq!(answers(&[npm("pnpm test:unit", "1"), npm("pnpm test:unit", "1")], dir.path()), to(None, 1), "a copy of one session");
+        assert_eq!(answers(&[npm("pnpm test:unit", "1"), npm("pnpm test:all", "2")], dir.path()), to(None, 2));
+        let three = [npm("pnpm test:unit", "1"), npm("pnpm test:unit", "2"), npm("pnpm test:all", "3")];
+        assert_eq!(answers(&three, dir.path()), to(Some("pnpm test:unit"), 2), "only those who agree count");
+        std::fs::write(dir.path().join("package.json"), r#"{"scripts":{"test:all":"x"}}"#).unwrap();
+        assert_eq!(answers(&three, dir.path()), to(None, 3), "the script is gone");
+        std::fs::write(dir.path().join("package.json"), r#"{"scripts":{"test":"x","test:unit":"x"}}"#).unwrap();
+        assert!(answers(&three, dir.path()).is_empty(), "the guess is right now");
+    }
+
+    #[test]
+    fn a_command_that_ran_later_was_not_wrong() {
+        let dir = repo(&[]);
+        let walks = |ran: &[(&str, &str)]| [slipped("pytest", Some("uv run pytest"), "2", ran), slipped("pytest", Some("uv run pytest"), "3", &[])];
+        assert_eq!(answers(&walks(&[("pytest", "1")]), dir.path()).len(), 1, "it was there once");
+        assert!(answers(&walks(&[("pytest", "4")]), dir.path()).is_empty());
+    }
+
+    #[test]
+    fn git_knows_better_than_the_crowd() {
+        let dir = repo(&["gate.ts", "start.ts"]);
+        let look = || walk("a", vec![miss(Kind::Path, "auth.ts", None, &["start.ts"])]);
+        let found = lines(&[look(), look()], dir.path(), &HashSet::new(), &BTreeMap::from([("auth.ts".to_owned(), "gate.ts".to_owned())]));
+        assert_eq!((found[0].landing.as_deref(), found[0].moved, found[0].by_crowd), (Some("gate.ts"), true, false));
     }
 }

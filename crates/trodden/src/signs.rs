@@ -12,8 +12,10 @@ use ignore::WalkBuilder;
 use serde_json::{Value, json};
 
 use crate::miss::{Kind, missed};
+use crate::order::{stands, works_again};
 use crate::pave;
-use crate::survey::{Line, subject, survey};
+use crate::slip::slipped;
+use crate::survey::{Line, Survey, subject, survey};
 
 /// Reading every session takes a second or two, so a survey is kept this long.
 const FRESH: Duration = Duration::from_secs(24 * 60 * 60);
@@ -51,9 +53,9 @@ pub fn nudge(agent: &str, payload: &str) -> anyhow::Result<Option<String>> {
 }
 
 fn at_start(repo: &Path) -> anyhow::Result<Option<String>> {
-    let lines = survey(repo).lines;
-    keep(repo, &lines)?;
-    let worn: Vec<&Line> = lines.iter().filter(|line| line.sessions >= 2 && line.landing.is_some()).take(MOST).collect();
+    let survey = survey(repo);
+    keep(repo, &survey)?;
+    let worn: Vec<&Line> = survey.lines.iter().filter(|line| line.sessions >= 2 && line.landing.is_some()).take(MOST).collect();
     Ok((!worn.is_empty()).then(|| format!("Agents before you guessed these places wrong in this project. {}", pave::plain(&worn))))
 }
 
@@ -63,15 +65,27 @@ fn after(agent: &str, payload: &Value) -> anyhow::Result<Option<String>> {
     let repo = hook::project(&cwd);
     let mut misses = missed(&session, 0, &repo);
     misses.retain(|(kind, wanted)| *kind != Kind::Path || !repo.join(wanted).exists());
-    if misses.is_empty() {
+    let slips = slipped(&session, 0, &repo);
+    if misses.is_empty() && slips.is_empty() {
         return Ok(None);
     }
     let known = recall(&repo)?;
     let mut lines = Vec::new();
+    for wanted in slips.iter().take(4) {
+        let landing = known.signs.get(&key(Kind::Command, wanted));
+        if let Some(landing) = landing.filter(|landing| stands(landing, &repo) && !works_again(wanted, Some(landing), &repo)) {
+            lines.push(format!("- `{wanted}` does not work here; earlier sessions ran `{landing}` instead."));
+        }
+    }
     for (kind, wanted) in misses.iter().take(4) {
-        let landing = known.get(&key(*kind, wanted)).filter(|landing| *kind == Kind::Command || repo.join(landing).exists());
+        // Where git saw this very path go is surer than where sessions went.
+        let moved = known.moves.get(wanted).filter(|today| *kind == Kind::Path && repo.join(today).exists());
+        if let Some(today) = moved {
+            lines.push(format!("- `{wanted}` moved to `{today}`."));
+            continue;
+        }
+        let landing = known.signs.get(&key(*kind, wanted)).filter(|landing| repo.join(landing).exists());
         match (kind, landing) {
-            (Kind::Command, Some(landing)) => lines.push(format!("- There is no `{wanted}` here; earlier sessions ran `{landing}` instead.")),
             (_, Some(landing)) => lines.push(format!("- For `{wanted}`, earlier sessions ended up in `{landing}`.")),
             (Kind::Path, None) => {
                 let same = namesakes(&repo, wanted);
@@ -111,9 +125,16 @@ fn store(repo: &Path) -> PathBuf {
     hook::root().join("trodden-signs").join(format!("{}.json", &name[from..]))
 }
 
-fn keep(repo: &Path, lines: &[Line]) -> anyhow::Result<BTreeMap<String, String>> {
+/// What is kept between two surveys.
+struct Known {
+    signs: BTreeMap<String, String>,
+    /// Old paths and where git saw them go.
+    moves: BTreeMap<String, String>,
+}
+
+fn keep(repo: &Path, survey: &Survey) -> anyhow::Result<Known> {
     let mut signs = BTreeMap::new();
-    for line in lines {
+    for line in &survey.lines {
         let Some(landing) = &line.landing else { continue };
         for wanted in std::iter::once(&line.wanted).chain(&line.also) {
             signs.entry(key(line.kind, wanted)).or_insert_with(|| landing.clone());
@@ -122,24 +143,25 @@ fn keep(repo: &Path, lines: &[Line]) -> anyhow::Result<BTreeMap<String, String>>
     let file = store(repo);
     std::fs::create_dir_all(file.parent().context("the store has no folder")?)?;
     let draft = file.with_extension(std::process::id().to_string());
-    std::fs::write(&draft, json!({ "repo": repo, "signs": signs }).to_string())?;
+    std::fs::write(&draft, json!({ "repo": repo, "signs": signs, "moves": survey.moves }).to_string())?;
     std::fs::rename(&draft, &file)?;
-    Ok(signs)
+    Ok(Known { signs, moves: survey.moves.clone() })
 }
 
-fn recall(repo: &Path) -> anyhow::Result<BTreeMap<String, String>> {
+fn recall(repo: &Path) -> anyhow::Result<Known> {
     let file = store(repo);
     let age = std::fs::metadata(&file).and_then(|about| about.modified()).map(|at| SystemTime::now().duration_since(at).unwrap_or_default());
     if let Ok(age) = age && age < FRESH {
         let kept: Value = serde_json::from_str(&std::fs::read_to_string(&file)?).unwrap_or_default();
         // Two long paths may share an ending, so the store names its project.
-        if kept["repo"] == json!(repo) && let Some(signs) = kept["signs"].as_object()
+        let map = |name: &str| -> Option<BTreeMap<String, String>> { serde_json::from_value(kept[name].clone()).ok() };
+        if kept["repo"] == json!(repo) && let (Some(signs), Some(moves)) = (map("signs"), map("moves"))
             && (!signs.is_empty() || age < EMPTY)
         {
-            return Ok(signs.iter().filter_map(|(key, landing)| Some((key.clone(), landing.as_str()?.to_owned()))).collect());
+            return Ok(Known { signs, moves });
         }
     }
-    keep(repo, &survey(repo).lines)
+    keep(repo, &survey(repo))
 }
 
 #[cfg(test)]

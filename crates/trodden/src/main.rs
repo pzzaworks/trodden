@@ -1,8 +1,11 @@
 //! trodden: the paths coding agents wear into a codebase.
 
 mod miss;
+mod moves;
+mod order;
 mod pave;
 mod signs;
+mod slip;
 mod survey;
 
 use std::io::Read;
@@ -108,6 +111,13 @@ fn main() -> anyhow::Result<ExitCode> {
             let worn: Vec<&Line> = survey.lines.iter().filter(|line| line.sessions >= min && line.landing.is_some()).collect();
             if worn.is_empty() {
                 eprintln!("No guess with a known landing was made by {min} or more sessions.");
+                // Without new signs the old ones stay, except those that no longer hold.
+                if let Some(file) = write {
+                    let gone = pave::prune(&file, &repo)?;
+                    if gone > 0 {
+                        eprintln!("{gone} stale signposts taken out of {}", file.display());
+                    }
+                }
                 return Ok(ExitCode::SUCCESS);
             }
             let block = pave::signposts(&worn);
@@ -143,6 +153,10 @@ fn print(survey: &Survey, top: usize, min: usize) {
     if survey.lines.is_empty() {
         let hint = if min > 1 { " Try --min 1." } else { "" };
         println!("No guess was made by {min} or more sessions.{hint}");
+        if !survey.moves.is_empty() {
+            let count = survey.moves.len();
+            println!("Git knows the new place of {count} moved path{}. After `trodden init`, an agent that asks for an old one is told.", if count == 1 { "" } else { "s" });
+        }
         return;
     }
     println!();
@@ -152,9 +166,9 @@ fn print(survey: &Survey, top: usize, min: usize) {
         if !line.also.is_empty() {
             println!("      also {}", line.also.iter().take(4).cloned().collect::<Vec<_>>().join("  "));
         }
-        let crowd = if line.by_crowd { " (by crowd)" } else { "" };
+        let how = if line.moved { " (moved, says git)" } else if line.by_crowd { " (by crowd)" } else { "" };
         let landing = line.landing.as_deref().unwrap_or("no landing they share");
-        println!("      -> {landing}{crowd}  {} calls, ~{} tokens read", line.calls, line.bytes / 4);
+        println!("      -> {landing}{how}  {} calls, ~{} tokens read", line.calls, line.bytes / 4);
     }
     let rest = survey.lines.len().saturating_sub(top);
     if rest > 0 {

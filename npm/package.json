@@ -1,0 +1,32 @@
+{
+  "name": "@pzzaworks/trodden",
+  "version": "0.0.0",
+  "description": "Finds the files coding agents wrongly expect in a codebase, and puts up signs to the real ones",
+  "license": "MIT",
+  "homepage": "https://trodden.pzza.works",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pzzaworks/trodden.git"
+  },
+  "type": "module",
+  "bin": {
+    "trodden": "run.mjs"
+  },
+  "files": [
+    "run.mjs"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "ai-agents",
+    "coding-agent",
+    "claude-code",
+    "codex",
+    "cli"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "checksums": {}
+}

@@ -1,11 +1,12 @@
 //! Turns worn lines into signposts an agent reads before it guesses.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::bail;
 
 use crate::miss::Kind;
+use crate::order::{stands, works_again};
 use crate::survey::Line;
 
 const START: &str = "<!-- trodden:start -->";
@@ -21,21 +22,31 @@ pub fn plain(lines: &[&Line]) -> String {
     format!("Where things are:\n{}", list(lines).trim_end())
 }
 
+/// The guesses one landing answers, and the sessions that made them.
+#[derive(Default)]
+struct Place<'a> {
+    wanted: Vec<&'a str>,
+    walkers: BTreeSet<usize>,
+}
+
 fn list(lines: &[&Line]) -> String {
-    let mut places: BTreeMap<(Kind, &str), Vec<&str>> = BTreeMap::new();
+    let mut places: BTreeMap<(Kind, &str), Place> = BTreeMap::new();
     for line in lines {
         if let Some(landing) = &line.landing {
-            places.entry((line.kind, landing)).or_default().push(&line.wanted);
+            let place = places.entry((line.kind, landing)).or_default();
+            place.wanted.push(&line.wanted);
+            place.walkers.extend(&line.walkers);
         }
     }
     let mut out = String::new();
-    for ((kind, landing), wanted) in places {
+    for ((kind, landing), Place { wanted, walkers }) in places {
         let wanted: Vec<String> = wanted.iter().map(|name| format!("`{}`", name.replace('`', ""))).collect();
         let wanted = wanted.join(", ");
+        let seen = format!("{} session{}", walkers.len(), if walkers.len() == 1 { "" } else { "s" });
         out.push_str(&match kind {
-            Kind::Path => format!("- `{landing}` (not {wanted})\n"),
-            Kind::Search => format!("- `{landing}` (searching for {wanted} finds nothing)\n"),
-            Kind::Command => format!("- Run `{landing}` (there is no {wanted})\n"),
+            Kind::Path => format!("- `{landing}` (not {wanted}; {seen})\n"),
+            Kind::Search => format!("- `{landing}` (searching for {wanted} finds nothing; {seen})\n"),
+            Kind::Command => format!("- Run `{landing}` (not {wanted}; {seen})\n"),
         });
     }
     out
@@ -56,21 +67,52 @@ pub fn write(file: &Path, block: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Signposts that point nowhere, or warn about a path that exists by now.
-pub fn stale(text: &str, repo: &Path) -> Vec<String> {
-    let Some(block) = text.split_once(START).and_then(|(_, rest)| rest.split_once(END)).map(|(block, _)| block) else {
-        return Vec::new();
+/// The block in a text, cut out of what comes before and after it.
+fn cut(text: &str) -> Option<(&str, &str, &str)> {
+    let (before, rest) = text.split_once(START)?;
+    let (block, after) = rest.split_once(END)?;
+    Some((before, block, after))
+}
+
+/// Takes the signposts that no longer hold out of a file, and the block with
+/// the last of them. Returns how many went.
+pub fn prune(file: &Path, repo: &Path) -> anyhow::Result<usize> {
+    let text = if file.exists() { std::fs::read_to_string(file)? } else { return Ok(0) };
+    let Some((before, block, after)) = cut(&text) else { return Ok(0) };
+    let (stale, sound): (Vec<&str>, Vec<&str>) = block.lines().partition(|line| !problems(line, repo).is_empty());
+    if stale.is_empty() {
+        return Ok(0);
+    }
+    let next = if sound.iter().any(|line| line.starts_with("- ")) {
+        format!("{before}{START}{}\n{END}{after}", sound.join("\n"))
+    } else {
+        let kept = [before.trim_end(), after.trim_start()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+        if kept.is_empty() || kept.ends_with('\n') { kept } else { format!("{kept}\n") }
     };
+    std::fs::write(file, next)?;
+    Ok(stale.len())
+}
+
+/// Signposts that lead nowhere, or warn about something that works by now.
+pub fn stale(text: &str, repo: &Path) -> Vec<String> {
+    cut(text).into_iter().flat_map(|(_, block, _)| block.lines()).flat_map(|line| problems(line, repo)).collect()
+}
+
+fn problems(line: &str, repo: &Path) -> Vec<String> {
+    let command = line.starts_with("- Run `");
+    if !command && !line.starts_with("- `") {
+        return Vec::new();
+    }
+    let names: Vec<&str> = line.split('`').skip(1).step_by(2).collect();
+    let Some((landing, wanted)) = names.split_first() else { return Vec::new() };
     let mut out = Vec::new();
-    for line in block.lines().filter(|line| line.starts_with("- `")) {
-        let names: Vec<&str> = line.split('`').skip(1).step_by(2).collect();
-        let Some((landing, wanted)) = names.split_first() else { continue };
-        if !repo.join(landing).exists() {
-            out.push(format!("{landing} is gone"));
-        }
-        if line.contains("(not `") {
-            out.extend(wanted.iter().filter(|path| repo.join(path).exists()).map(|path| format!("{path} exists now")));
-        }
+    if !(if command { stands(landing, repo) } else { repo.join(landing).exists() }) {
+        out.push(format!("{landing} is gone"));
+    }
+    if command {
+        out.extend(wanted.iter().filter(|name| works_again(name, Some(landing), repo)).map(|name| format!("{name} works now")));
+    } else if line.contains("(not `") {
+        out.extend(wanted.iter().filter(|path| repo.join(path).exists()).map(|path| format!("{path} exists now")));
     }
     out
 }
@@ -78,10 +120,9 @@ pub fn stale(text: &str, repo: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
 
     fn line(kind: Kind, wanted: &str, landing: &str) -> Line {
-        Line { kind, wanted: wanted.into(), landing: Some(landing.into()), also: Vec::new(), by_crowd: false, sessions: 2, agents: BTreeSet::new(), calls: 4, bytes: 0, ghost: false }
+        Line { kind, wanted: wanted.into(), landing: Some(landing.into()), also: Vec::new(), moved: false, by_crowd: false, sessions: 2, walkers: BTreeSet::from([0, 1]), agents: BTreeSet::new(), calls: 4, bytes: 0, ghost: false }
     }
 
     #[test]
@@ -95,9 +136,38 @@ mod tests {
         write(&file, &signposts(&[&one, &two])).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
         assert_eq!(text.matches(START).count(), 1);
-        assert!(text.starts_with("# Notes\n") && text.contains("- `guard.ts` (not `auth.ts`, `session.ts`)"));
+        assert!(text.starts_with("# Notes\n") && text.contains("- `guard.ts` (not `auth.ts`, `session.ts`; 2 sessions)"));
         assert!(stale(&text, dir.path()).is_empty());
         std::fs::rename(dir.path().join("guard.ts"), dir.path().join("auth.ts")).unwrap();
         assert_eq!(stale(&text, dir.path()), ["guard.ts is gone", "auth.ts exists now"]);
+    }
+
+    #[test]
+    fn a_command_goes_stale_with_its_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = |text: &str| std::fs::write(dir.path().join("package.json"), format!("{{\"scripts\":{{{text}}}}}")).unwrap();
+        let (one, two) = (line(Kind::Command, "npm test", "pnpm test:unit"), line(Kind::Command, "yarn lint", "npm run lint"));
+        let block = signposts(&[&one, &two]);
+        assert!(block.contains("- Run `pnpm test:unit` (not `npm test`; 2 sessions)\n"), "{block}");
+        scripts(r#""test:unit":"x","lint":"x""#);
+        assert!(stale(&block, dir.path()).is_empty(), "the lint script is there, but yarn is not");
+        scripts(r#""test":"x","lint":"x""#);
+        assert_eq!(stale(&block, dir.path()), ["pnpm test:unit is gone", "npm test works now"]);
+    }
+
+    #[test]
+    fn pruning_keeps_what_still_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("NOTES.md");
+        std::fs::write(dir.path().join("guard.ts"), "").unwrap();
+        std::fs::write(&file, "# Notes\n").unwrap();
+        write(&file, &signposts(&[&line(Kind::Path, "auth.ts", "guard.ts"), &line(Kind::Path, "pay.ts", "till.ts")])).unwrap();
+        assert_eq!(prune(&file, dir.path()).unwrap(), 1);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("## Where things are\n\n- `guard.ts`") && !text.contains("till.ts"), "{text}");
+        assert_eq!(prune(&file, dir.path()).unwrap(), 0);
+        std::fs::remove_file(dir.path().join("guard.ts")).unwrap();
+        assert_eq!(prune(&file, dir.path()).unwrap(), 1);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "# Notes\n");
     }
 }
