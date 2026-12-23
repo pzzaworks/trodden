@@ -215,6 +215,15 @@ With the hooks of `trodden init`, Claude Code with Haiku answered the same four 
 
 The answers were equally right on both sides: the signs save the walk. Full write-up: [Talking signs](https://trodden.pzza.works/research/talking-signs).
 
+In three real projects (Ky, Hono and Keyv), we asked the same agent about five files that had moved, three times without hooks and three times with them. The signs came from the renames in git:
+
+| | Calls without | Calls with | Answered without | Answered with |
+| --- | --- | --- | --- | --- |
+| Four files that got a sign | 42 | 24 | 11 of 12 | 12 of 12 |
+| One file that got none | 23 | 18 | 3 of 3 | 3 of 3 |
+
+The last file was rewritten as it moved, so Trodden stayed silent, and the difference in that row is chance. Full write-up: [Files that moved](https://trodden.pzza.works/research/files-that-moved).
+
 ## When to use it
 
 Use Trodden when several agents or people work in one repository, when its layout or names are your own, or after a large move, when agents still remember the old layout.
@@ -224,7 +233,7 @@ It has little to do when your files are where everyone expects them: in well-kep
 ## Documentation
 
 - [Guide](https://trodden.pzza.works/guide): every command, and the settings for each agent
-- [Desire lines in code](https://trodden.pzza.works/research/desire-lines): the experiment behind the results
+- [Desire lines in code](https://trodden.pzza.works/research/desire-lines), [Talking signs](https://trodden.pzza.works/research/talking-signs) and [Files that moved](https://trodden.pzza.works/research/files-that-moved): the experiments behind the results
 
 ## Development
 
