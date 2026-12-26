@@ -60,7 +60,7 @@ The failed calls are still in the transcripts. Trodden collects them and writes 
 - **Speaks up at the right moment.** After `trodden init`, agents get the signs as they start, and the way to the right file or command after a wrong guess.
 - **Knows moved files from the first day.** Git remembers renames, so an agent that asks for an old path hears the new one before any session got lost there.
 - **Knows renamed functions too.** A search for `getUser` that finds nothing is answered with the name it has today, or with the commit that took it out.
-- **Tells silence from an empty result.** When zsh never started a search because of an unquoted pattern, the agent hears so and does not take the silence for an answer.
+- **Tells silence from an empty result.** zsh does not start a search with an unquoted pattern that matches no file. Where that happened before, agents hear as they start how to write it, and otherwise right after it happened.
 - **Checks its own signs.** Every sign says how many sessions stand behind it. `trodden check` fails when its file or script is gone, and `trodden pave --write` takes it out.
 - **Stays local.** One binary, no account, no server, no telemetry.
 
@@ -210,7 +210,7 @@ Git knows the new place of 1 moved path. After `trodden init`, an agent that ask
 
 ### Renamed functions
 
-When a search for a name that only code would have, such as `getUser` or `max_tries`, finds nothing, Trodden looks for the commit that took it out. If one other word stands in its place there and is still in the code, that is the new name. If not, the agent hears which commit removed it, and stops looking. The lookup ends after 2 seconds, and it stays silent when the name is elsewhere in the project or was never there.
+When a search for a name that only code would have, such as `getUser` or `max_tries`, finds nothing, Trodden looks for the commit that took it out. If one other word stands in its place there and is still in the code, that is the new name. It has to be new in that commit, or have most of its words in common with the old one: otherwise the line was rewritten, and nothing was renamed. If there is none, the agent hears which commit removed it, and stops looking. The lookup ends after 2 seconds, and it stays silent when the name is elsewhere in the project or was never there.
 
 In a folder of several repositories, this works for a search that looked in only one of them, and the answer is about that one: `getUser` is no longer in `web`, but it may be in `api` now.
 
@@ -232,13 +232,19 @@ A pattern in quotes, in a comment or in the text of a heredoc was never zsh's to
 
 Trodden explains a stopped command once in a session, and once to each subagent. It looks into the log of the session to know whether it has, and stays silent when it finds none.
 
-When this happened in two or more conversations, `trodden survey` ends with the one setting that ends it, unless your `~/.zshrc` has it already. Trodden never changes that file:
+When this happened to an agent in two or more conversations of a project, its next ones, and their subagents in Claude Code, read as they start how to avoid it:
+
+```text
+Commands here run in zsh, which has stopped agents before you: when a pattern matches no file, the command never starts, and its silence looks like an empty result. Quote a pattern that is meant for the program, as in `--include='*.ts'`. When the files themselves may be missing, begin with `setopt nonomatch;`.
+```
+
+`trodden survey` then also ends with the one setting that ends it, unless your `~/.zshrc` has it already. Trodden never changes that file:
 
 ```text
 zsh stopped 11 commands in 2 conversations because a pattern matched no file. `setopt nonomatch` in ~/.zshrc ends this. Your own terminal then also passes such a pattern on as plain text, as bash does.
 ```
 
-With `--json` the counts are in `stopped`, which is `null` when there is nothing to say.
+With `--json` the counts and the agents are in `stopped`, which is `null` when there is nothing to say.
 
 ### Refused commands
 
@@ -274,32 +280,18 @@ A small shop with unusual file names, and four questions that ask for files wher
 
 The signs save the search that every new session starts with. In a famous project that the model knows by heart they save less: in Vite, 32 calls became 28. Full write-up: [Talking signs](https://trodden.pzza.works/research/talking-signs).
 
-Small models walk further. The same shop with unusual file names, four questions, two agents (Claude Code with Haiku and OpenCode with GLM 5.3 Flash), each question asked twice before and twice after the signs:
+On a Mac, the shell itself loses commands: zsh does not start one whose pattern matches no file. Opus 5.6 wrote the same small order service eight times without Trodden and eight times with its hooks:
 
-| | Calls before | Calls after | Answered before | Answered after |
-| --- | --- | --- | --- | --- |
-| Three questions with a sign | 53 | 43 | 9 of 12 | 12 of 12 |
-| The question without a sign | 18 | 14 | 1 of 4 | 2 of 4 |
+| | Without | With |
+| --- | --- | --- |
+| Sessions that lost a command | 8 of 8 | 0 of 8 |
+| Commands that never ran | 15 | 0 |
 
-This is 32 sessions on a toy repository, with stale paths put in the questions on purpose, and part of the drop in calls is chance. In well-kept projects with ordinary names we saw far fewer misses. Full write-up: [Desire lines in code](https://trodden.pzza.works/research/desire-lines).
+It costs and takes about the same. What it saves is a silence that reads like an answer. Full write-up: [Silent searches](https://trodden.pzza.works/research/silent-searches).
 
-With the hooks of `trodden init`, Claude Code with Haiku answered the same four questions in 48 more sessions, half of them without hooks:
+Four questions in Ky, Hono and Keyv named a file by its old path. Over 12 sessions on each side, 29 calls became 23. With the old name of a function, the same model tries similar names by itself, and it made no difference: 28 calls and 27.
 
-| | Calls without | Calls with | Seconds without | Seconds with |
-| --- | --- | --- | --- | --- |
-| Questions that got a sign | 77 | 33 | 8.3 | 4.5 |
-| Questions that got none | 25 | 26 | 4.8 | 4.5 |
-
-The answers were equally right on both sides: the signs save the walk. Full write-up: [Talking signs](https://trodden.pzza.works/research/talking-signs).
-
-In three real projects (Ky, Hono and Keyv), we asked the same agent about five files that had moved, three times without hooks and three times with them. The signs came from the renames in git:
-
-| | Calls without | Calls with | Answered without | Answered with |
-| --- | --- | --- | --- | --- |
-| Four files that got a sign | 42 | 24 | 11 of 12 | 12 of 12 |
-| One file that got none | 23 | 18 | 3 of 3 | 3 of 3 |
-
-The last file was rewritten as it moved, so Trodden stayed silent, and the difference in that row is chance. Full write-up: [Files that moved](https://trodden.pzza.works/research/files-that-moved).
+Small models walk further, and get more from both kinds of sign: [Desire lines in code](https://trodden.pzza.works/research/desire-lines) and [Files that moved](https://trodden.pzza.works/research/files-that-moved).
 
 ## When to use it
 

@@ -1,6 +1,6 @@
 [package]
 name = "trodden"
-version = "0.4.2"
+version = "0.4.3"
 description = "Finds the files coding agents wrongly expect in a codebase, and puts up signs to the real ones"
 repository = "https://github.com/pzzaworks/trodden"
 homepage = "https://trodden.pzza.works"

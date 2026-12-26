@@ -61,10 +61,12 @@ pub struct Survey {
 }
 
 /// Commands that zsh stopped because a pattern matched no file.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Stopped {
     pub commands: usize,
     pub conversations: usize,
+    /// The agents it happened to. Another one may run its commands in bash.
+    pub agents: BTreeSet<String>,
 }
 
 /// A command refused by a rule, and the conversations that ran into it.
@@ -135,8 +137,9 @@ fn read(repo: &Repo, seen: impl Fn(&Walk) + Sync) -> (Vec<Part>, usize) {
 
 /// What one setting would end, when more than one conversation met it.
 fn halts(walks: &[Walk]) -> Option<Stopped> {
-    let conversations = walks.iter().filter(|walk| !walk.stopped.is_empty()).count();
-    (conversations >= 2).then(|| Stopped { commands: walks.iter().flat_map(|walk| walk.stopped.values()).sum(), conversations })
+    let met: Vec<&Walk> = walks.iter().filter(|walk| !walk.stopped.is_empty()).collect();
+    let agents = || met.iter().map(|walk| walk.agent.clone()).collect();
+    (met.len() >= 2).then(|| Stopped { commands: met.iter().flat_map(|walk| walk.stopped.values()).sum(), conversations: met.len(), agents: agents() })
 }
 
 /// The commands that a rule refused in more than one conversation.

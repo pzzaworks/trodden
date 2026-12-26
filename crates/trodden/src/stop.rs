@@ -28,6 +28,9 @@ static REPLACED: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"^~[\w.
 /// A word that ends every answer about a stopped command. The log of a session
 /// that has it was told.
 const TOLD: &str = "so its silence is not an empty result.";
+/// What an agent reads as it starts, where this happened before. The first
+/// stopped command is then not lost either.
+pub const AHEAD: &str = "Commands here run in zsh, which has stopped agents before you: when a pattern matches no file, the command never starts, and its silence looks like an empty result. Quote a pattern that is meant for the program, as in `--include='*.ts'`. When the files themselves may be missing, begin with `setopt nonomatch;`.";
 /// More commands of one call are not named one by one.
 const MOST: usize = 3;
 /// What zsh runs itself. When a pattern stops one of these, zsh gives up the

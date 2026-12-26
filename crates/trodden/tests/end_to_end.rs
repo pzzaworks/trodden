@@ -473,7 +473,7 @@ fn a_stopped_command_is_explained_once_in_a_session() {
     // those who read the recording.
     assert_eq!((cursor("d", "run"), cursor("d", "run")), (String::new(), String::new()));
     let survey: Value = serde_json::from_str(&standing(home.path(), &repo, &["survey", "--json"]).1).unwrap();
-    assert_eq!(survey["stopped"], json!({ "commands": 3, "conversations": 2 }));
+    assert_eq!(survey["stopped"], json!({ "commands": 3, "conversations": 2, "agents": ["cursor"] }));
 }
 
 #[test]
@@ -501,7 +501,7 @@ fn a_stop_counts_for_the_project_it_happened_in() {
         record(home.path(), &work, id, &[bash("cd one && ls *.toml; ls", NO, false)]);
     }
     let survey = |name: &str| serde_json::from_str::<Value>(&standing(home.path(), &work.join(name), &["survey", "--json"]).1).unwrap();
-    assert_eq!((&survey("one")["stopped"], &survey("one")["sessions"]), (&json!({ "commands": 2, "conversations": 2 }), &json!(2)));
+    assert_eq!((&survey("one")["stopped"], &survey("one")["sessions"]), (&json!({ "commands": 2, "conversations": 2, "agents": ["claude"] }), &json!(2)));
     assert_eq!((&survey("two")["stopped"], &survey("two")["sessions"]), (&Value::Null, &json!(0)));
 }
 
@@ -517,12 +517,42 @@ fn the_owner_hears_of_the_setting_that_ends_stopped_commands() {
     record(home.path(), &repo, "b", &[stop, bash("cat ci.log", STOPPED, false)]);
     let line = "\nzsh stopped 3 commands in 2 conversations because a pattern matched no file. `setopt nonomatch` in ~/.zshrc ends this. Your own terminal then also passes such a pattern on as plain text, as bash does.\n";
     assert!(survey().ends_with(line), "{}", survey());
-    assert_eq!(field(), json!({ "commands": 3, "conversations": 2 }));
+    assert_eq!(field(), json!({ "commands": 3, "conversations": 2, "agents": ["claude"] }));
     std::fs::write(home.path().join(".zshrc"), "setopt nonomatch\n").unwrap();
     assert!(!survey().contains("zsh") && field().is_null());
     assert_eq!(std::fs::read_to_string(home.path().join(".zshrc")).unwrap(), "setopt nonomatch\n");
     std::fs::write(home.path().join(".zshrc"), b"# caf\xe9\nsetopt nonomatch\n").unwrap();
     assert!(field().is_null(), "one odd byte hides nothing");
+}
+
+#[test]
+fn an_agent_hears_of_zsh_before_it_is_stopped() {
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let repo = repo.path().canonicalize().unwrap();
+    let start = |agent: &str, event: &str| answer(home.path(), agent, json!({ "hook_event_name": event, "cwd": repo, "agent_id": "a1", "agent_type": "Explore" }));
+    let store = home.path().join(".local/share/agent-sessions/trodden-signs");
+    let fresh = || std::fs::remove_dir_all(&store).unwrap();
+    let stop = || [bash("grep -rn run --include=*.ts .; echo done", STOPPED, false)];
+    record(home.path(), &repo, "a", &stop());
+    assert_eq!(start("claude", "SessionStart"), "", "once is no habit");
+    record(home.path(), &repo, "b", &stop());
+    fresh();
+    for event in ["SessionStart", "SubagentStart"] {
+        let said = serde_json::from_str::<Value>(&start("claude", event)).unwrap()["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_owned();
+        assert!(said.contains("`--include='*.ts'`") && said.contains("`setopt nonomatch;`") && !said.contains('\n'), "{said}");
+    }
+    assert_eq!(start("codex", "SessionStart"), "", "another agent may run its commands in bash");
+
+    // A survey kept by an earlier version does not know of it.
+    let kept = std::fs::read_dir(&store).unwrap().next().unwrap().unwrap().path();
+    let mut old: Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("stopped");
+    std::fs::write(&kept, old.to_string()).unwrap();
+    assert!(start("claude", "SessionStart").contains("zsh"));
+
+    // The owner has changed the setting since.
+    std::fs::write(home.path().join(".zshrc"), "setopt nonomatch\n").unwrap();
+    assert_eq!(start("claude", "SessionStart"), "");
 }
 
 #[test]

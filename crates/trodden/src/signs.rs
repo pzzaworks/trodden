@@ -19,8 +19,8 @@ use crate::order::{stands, works_again};
 use crate::pave::{self, Sign};
 use crate::repo::Repo;
 use crate::slip::slipped;
-use crate::stop::note;
-use crate::survey::{Closed, Survey, subject, survey};
+use crate::stop::{self, note};
+use crate::survey::{Closed, Stopped, Survey, subject, survey};
 
 /// Reading every session takes a second or two, so a survey is kept this long.
 const FRESH: Duration = Duration::from_secs(24 * 60 * 60);
@@ -78,6 +78,10 @@ fn at_start(agent: &str, repo: &Repo, helper: bool) -> anyhow::Result<Option<Str
     }
     if !closed.is_empty() {
         parts.push(closed.join("\n"));
+    }
+    // The owner may have changed the setting since the survey.
+    if known.stopped.is_some_and(|stopped| stopped.agents.contains(agent)) && !stop::settled() {
+        parts.push(stop::AHEAD.to_owned());
     }
     Ok((!parts.is_empty()).then(|| parts.join("\n\n")))
 }
@@ -191,6 +195,8 @@ struct Known {
     start: Vec<Sign>,
     /// The commands that a rule refused by then.
     closed: Vec<Closed>,
+    /// The commands that zsh never started by then.
+    stopped: Option<Stopped>,
 }
 
 fn keep(repo: &Repo, survey: &Survey) -> anyhow::Result<Known> {
@@ -205,9 +211,9 @@ fn keep(repo: &Repo, survey: &Survey) -> anyhow::Result<Known> {
     let file = store(repo);
     std::fs::create_dir_all(file.parent().context("the store has no folder")?)?;
     let draft = file.with_extension(std::process::id().to_string());
-    std::fs::write(&draft, json!({ "repo": **repo, "signs": signs, "moves": survey.moves, "start": start, "closed": survey.closed }).to_string())?;
+    std::fs::write(&draft, json!({ "repo": **repo, "signs": signs, "moves": survey.moves, "start": start, "closed": survey.closed, "stopped": survey.stopped }).to_string())?;
     std::fs::rename(&draft, &file)?;
-    Ok(Known { signs, moves: survey.moves.clone(), start, closed: survey.closed.clone() })
+    Ok(Known { signs, moves: survey.moves.clone(), start, closed: survey.closed.clone(), stopped: survey.stopped.clone() })
 }
 
 /// What the last survey found, or a new one when it is old. One without the
@@ -221,8 +227,9 @@ fn recall(repo: &Repo, answers: impl Fn(&Known) -> bool) -> anyhow::Result<Known
         let map = |name: &str| -> Option<BTreeMap<String, String>> { serde_json::from_value(kept[name].clone()).ok() };
         let start = serde_json::from_value(kept["start"].clone()).ok();
         let closed = serde_json::from_value(kept["closed"].clone()).ok();
-        if kept["repo"] == json!(**repo) && let (Some(signs), Some(moves), Some(start), Some(closed)) = (map("signs"), map("moves"), start, closed) {
-            let known = Known { signs, moves, start, closed };
+        let stopped = kept.get("stopped").and_then(|stopped| serde_json::from_value(stopped.clone()).ok());
+        if kept["repo"] == json!(**repo) && let (Some(signs), Some(moves), Some(start), Some(closed), Some(stopped)) = (map("signs"), map("moves"), start, closed, stopped) {
+            let known = Known { signs, moves, start, closed, stopped };
             if age < EMPTY || answers(&known) {
                 return Ok(known);
             }

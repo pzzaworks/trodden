@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 
 use crate::git::output;
-use crate::miss::is_tellable;
+use crate::miss::{is_tellable, tokens};
 
 /// All the time one search may cost.
 const PATIENCE: Duration = Duration::from_secs(2);
@@ -107,10 +107,26 @@ fn last(repo: &Path, name: &str, end: Instant) -> Option<(String, String, Option
         let (commit, day) = line.split_once(' ')?;
         let diff = output(repo, &[&["show", "--format=", "-U0", "-M", "--no-color", "--no-ext-diff", commit, "--"], PROSE].concat(), end).ok()?;
         if let Some(now) = successor(&String::from_utf8_lossy(&diff), name) {
+            let now = now.filter(|now| alike(name, now) || is_new(repo, commit, now, end));
             return Some((commit.to_owned(), day.to_owned(), now));
         }
     }
     None
+}
+
+/// Whether two names have most of their words in common: `verifyFromJwks` and
+/// `verifyWithJwks`. One word alone, such as `value`, is no name to compare.
+fn alike(old: &str, now: &str) -> bool {
+    let (old, now) = (tokens(old), tokens(now));
+    now.len() > 1 && old.intersection(&now).count() * 2 > old.len().max(now.len())
+}
+
+/// Whether a commit brought this name. One that was in the code before did
+/// something else, so a line that uses it now was rewritten, not renamed.
+fn is_new(repo: &Path, commit: &str, now: &str, end: Instant) -> bool {
+    let before = format!("{commit}^");
+    let found = output(repo, &[&["grep", "-lwFI", "-e", now, &before, "--"], PROSE].concat(), end);
+    found.is_ok_and(|found| found.is_empty()) && Instant::now() < end
 }
 
 /// The word that stands where `name` stood, in a diff without context: lines
@@ -188,6 +204,17 @@ mod tests {
         assert_eq!(fates(dir.path(), r"function getUser\("), [found]);
         assert!(fates(dir.path(), "fetchUser").is_empty(), "it is there, the search looked elsewhere");
         assert!(fates(dir.path(), "neverThere").is_empty());
+    }
+
+    #[test]
+    fn a_line_that_was_rewritten_names_no_successor() {
+        let before = [("url.ts", "export const stripPrefix = (path: string) => path.slice(1);\nexport const tryDecode = decodeURI;\n"), ("a.ts", "import { stripPrefix } from './url';\nconst old = tryDecode(b);\n")];
+        let after = [("url.ts", "export const tryDecode = decodeURI;\n"), ("a.ts", "import { tryDecode } from './url';\nconst old = tryDecode(b);\n")];
+        assert!(matches!(&fates(history(&[&before, &after]).path(), "stripPrefix")[..], [Fate::Removed { .. }]), "the other name was there before");
+        let both = [("jwt.ts", "export const verifyFromKeys = 1;\nexport const verifyWithKeys = 2;\nrun(verifyFromKeys);\n")];
+        let one = [("jwt.ts", "export const verifyWithKeys = 2;\nrun(verifyWithKeys);\n")];
+        assert!(matches!(&fates(history(&[&both, &one]).path(), "verifyFromKeys")[..], [Fate::Renamed { now, .. }] if now == "verifyWithKeys"), "two that were nearly the same became one");
+        assert!(!alike("deserializedData", "data") && !alike("errorToThrow", "httpError"));
     }
 
     #[test]
