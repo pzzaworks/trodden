@@ -313,13 +313,15 @@ npm run serve is gone
 
 ## Results
 
-Twenty planning talks about a small shop, each with a plan at the end and no code. Fifty sessions later somebody comes back to each: "OK, let us have the product search that we talked about." We ran what the new sessions wrote and checked four settled details for every talk. DeepSeek did ten of the talks:
+Twenty planning talks about a small shop, each with a plan at the end and no code. Fifty sessions later somebody comes back to each: "OK, let us have the product search that we talked about." We ran what the new sessions wrote and checked four settled details for every talk. Qwen and DeepSeek did ten of the talks:
 
 | | Without | With |
 | --- | --- | --- |
 | Details kept, Opus 5.6 | 192 of 200 | 200 of 200 |
+| Details kept, Qwen4 Max | 10 of 40 | 39 of 40 |
 | Details kept, DeepSeek V4.1 Flash | 32 of 40 | 40 of 40 |
 | Steps, Opus 5.6 | 6.4 | 3.5 |
+| Steps, Qwen4 Max | 23.3 | 12.9 |
 | Steps, DeepSeek V4.1 Flash | 25.0 | 15.8 |
 
 Where Claude Code had saved the plan in its own memory, Opus kept 40 of 40 details with and without Trodden. Finding the right talk was also measured alone: with 30, 100 or 300 other requests on the disk, it came along with the new request in 9,896 of 10,080 cases. Full write-up: [As discussed](https://trodden.pzza.works/research/as-discussed).
