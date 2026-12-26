@@ -223,7 +223,7 @@ fn print_shell(survey: &Survey) {
 
 fn print(survey: &Survey, top: usize, min: usize, rarer: usize) {
     let agents: Vec<String> = survey.agents.iter().map(|(agent, count)| format!("{agent} {count}")).collect();
-    println!("{} sessions ({})", survey.sessions, if agents.is_empty() { "none".into() } else { agents.join(", ") });
+    println!("{} session{} ({})", survey.sessions, if survey.sessions == 1 { "" } else { "s" }, if agents.is_empty() { "none".into() } else { agents.join(", ") });
     if survey.unreadable > 0 {
         println!("{} transcripts could not be read", survey.unreadable);
     }

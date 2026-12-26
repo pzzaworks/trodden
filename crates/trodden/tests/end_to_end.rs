@@ -352,7 +352,7 @@ fn a_folder_of_repositories_stays_one_place_to_survey() {
         record(home.path(), &work.join(name), name, &[("Read", json!({ "file_path": work.join(name).join("src/a.ts") }), "File does not exist.", true)]);
     }
     assert!(standing(home.path(), &work, &["survey"]).1.starts_with("2 sessions"));
-    assert!(standing(home.path(), &work.join("one"), &["survey"]).1.starts_with("1 sessions"));
+    assert!(standing(home.path(), &work.join("one"), &["survey"]).1.starts_with("1 session ("));
 }
 
 #[test]
