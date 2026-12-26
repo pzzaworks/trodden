@@ -49,6 +49,8 @@ pub fn wishes(host: &Host) -> Vec<(Moment, String)> {
     }
     if host.recorded {
         out.push((Moment::Prompt, format!("hook --agent {}", host.id)));
+    } else {
+        out.push((Moment::Prompt, run));
     }
     out
 }
@@ -62,7 +64,10 @@ pub fn nudge(agent: &str, payload: &str, trail: bool) -> anyhow::Result<Option<S
     // Copilot does not name its events; only a start comes without a tool.
     let start = event == "sessionstart" || (event.is_empty() && payload.get("toolName").is_none());
     let helper = event == "subagentstart";
-    let text = if start || helper {
+    let text = if let Some(asked) = payload["prompt"].as_str().filter(|_| !start && !helper) {
+        let repo = Repo::open(&hook::project(Path::new(payload["cwd"].as_str().unwrap_or("."))));
+        trail::recall(&Trail::read(&repo), payload["session_id"].as_str().unwrap_or_default(), asked, &agent_sessions::seek::log(&payload))
+    } else if start || helper {
         let folder = payload["cwd"].as_str().or_else(|| payload["workspace_roots"][0].as_str()).unwrap_or(".");
         let repo = Repo::open(&hook::project(Path::new(folder)));
         let walked = Trail::read(&repo);

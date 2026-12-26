@@ -743,8 +743,8 @@ fn init_registers_subagents_only_where_there_is_an_event_for_them() {
     let home = tempfile::tempdir().unwrap();
     assert_eq!(standing(home.path(), home.path(), &["init", "--agent", "claude,codex,qwen"]).0, Some(0));
     let events = |file: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(home.path().join(file)).unwrap()).unwrap()["hooks"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
-    assert_eq!(events(".claude/settings.json"), ["SessionStart", "SubagentStart", "PostToolUse", "PostToolUseFailure"]);
+    assert_eq!(events(".claude/settings.json"), ["SessionStart", "SubagentStart", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit"]);
     let starts: Value = serde_json::from_str(&std::fs::read_to_string(home.path().join(".claude/settings.json")).unwrap()).unwrap();
     assert_eq!(starts["hooks"]["SessionStart"].as_array().unwrap().len(), 2, "the map and the trail");
-    assert_eq!((events(".codex/hooks.json"), events(".qwen/settings.json").len()), (vec!["SessionStart".to_owned(), "PostToolUse".to_owned()], 3));
+    assert_eq!((events(".codex/hooks.json"), events(".qwen/settings.json").len()), (["SessionStart", "PostToolUse", "UserPromptSubmit"].map(str::to_owned).to_vec(), 4));
 }

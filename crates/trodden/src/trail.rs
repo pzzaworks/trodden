@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use agent_sessions::seek::{Request, heard, stems};
 use agent_sessions::words::{cut, hide, line, typed, visible};
 use agent_sessions::{EventKind, Session, pages};
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,10 @@ const NEWEST: usize = 4_500;
 const OLDER: usize = 1_300;
 /// What answers may fill. The rest lists what else there is.
 const ANSWERS: usize = 7_600;
+/// What may be added to one request, for one or two answers from long ago.
+const ASIDE: usize = 5_000;
+/// Two texts that share less than about two rare words are not about the same thing.
+const RELATED: f64 = 4.0;
 /// An answer below this says "Done." and no more.
 const TELLING: usize = 80;
 
@@ -162,9 +167,57 @@ pub fn tell(trail: &Trail, own: &str) -> Option<String> {
     (out.len() > 1).then(|| out.join("\n\n"))
 }
 
+/// The answers of earlier sessions that are about what the user asks now, best first.
+fn about<'a>(turns: &[&'a Turn], asked: &str) -> Vec<&'a Turn> {
+    let words: Vec<[BTreeSet<String>; 2]> = turns.iter().map(|turn| [stems(&turn.asked), stems(&format!("{} {}", turn.said, turn.changed.iter().map(String::as_str).collect::<Vec<_>>().join(" ")))]).collect();
+    let Some(request) = Request::new(asked, words.iter().map(|words| words.iter().flatten().collect()).collect()) else { return Vec::new() };
+    // The question says best what a talk was about; an answer touches on many things.
+    let value = |words: &[BTreeSet<String>; 2]| request.shares(&words[0]) + request.shares(&words[1]) / 2.0;
+    let mut found: Vec<(f64, &Turn)> = words.iter().map(value).zip(turns.iter().copied()).filter(|(value, _)| *value >= RELATED).collect();
+    // The sort keeps the newest first among equals.
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let least = found.first().map_or(0.0, |best| best.0) * 0.6;
+    found.into_iter().take_while(|(value, _)| *value >= least).map(|(_, turn)| turn).collect()
+}
+
+/// What goes with a request: how earlier talks about it ended. `log` holds what
+/// this session has already heard, and `own` is its name.
+pub fn recall(trail: &Trail, own: &str, asked: &str, log: &str) -> Option<String> {
+    const HEAD: &str = "Earlier sessions in this project were about what the user asks now. This is how they ended, word for word. The user may refer to it without saying so. Build on it instead of finding it out again; lines may have moved since.";
+    let turns = trail.turns(own);
+    let asked = line(&typed(asked));
+    let mut left = ASIDE - HEAD.chars().count();
+    let mut out = vec![HEAD.to_owned()];
+    for turn in about(&turns, &asked).into_iter().take(3) {
+        // The start of an answer shows whether it was told, whole or cut.
+        let start: String = turn.said.chars().take(120).collect();
+        let text = whole(turn, if out.len() == 1 { NEWEST - 500 } else { OLDER });
+        let size = text.chars().count() + 2;
+        if turn.asked != asked && size <= left && !heard(log, &start) {
+            left -= size;
+            out.push(text);
+        }
+    }
+    (out.len() > 1).then(|| out.join("\n\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_brings_back_the_talk_about_it() {
+        let mut turns: Vec<Turn> = (1..=28).flat_map(|day| (0..5).map(move |n| turn(day, &format!("Change the colour of box {day}{n} on the page"), &format!("The box {day}{n} on the page has its colour now. {}", "It was in the list. ".repeat(8))))).collect();
+        turns.push(turn(1, "Why does the coupon export time out?", "The export reads every coupon alone in `export.rs`. A batch of 200 solves it, I have not changed it yet."));
+        let trail = trail(turns);
+        let asked = "OK, do the coupon export the way we discussed";
+        assert!(!tell(&trail, "").unwrap().contains("batch of 200"), "the start has no room for it");
+        let said = recall(&trail, "", asked, "").unwrap();
+        assert!(said.contains("Asked: Why does the coupon export time out?") && said.contains("batch of 200") && !said.contains("the colour of box"), "{said}");
+        assert_eq!(recall(&trail, "", asked, &serde_json::json!({ "text": said }).to_string()), None, "it has heard that");
+        assert_eq!(recall(&trail, "a", asked, ""), None, "a session knows what it did itself");
+        assert_eq!(recall(&trail, "", "Change the page", ""), None);
+    }
 
     fn turn(day: usize, asked: &str, said: &str) -> Turn {
         Turn { at: format!("2026-12-{day:02}T10:00:00Z"), asked: asked.into(), said: said.into(), changed: BTreeSet::from(["src/a.rs".to_owned()]) }
