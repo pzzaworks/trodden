@@ -337,8 +337,6 @@ It costs and takes about the same. What it saves is a silence that reads like an
 
 Four questions in Ky, Hono and Keyv named a file by its old path. Over 12 sessions on each side, 29 calls became 23. With the old name of a function, the same model tries similar names by itself, and it made no difference: 28 calls and 27.
 
-Small models walk further, and get more from both kinds of sign: [Desire lines in code](https://trodden.pzza.works/research/desire-lines) and [Files that moved](https://trodden.pzza.works/research/files-that-moved).
-
 ## When to use it
 
 Use Trodden when several agents or people work in one repository, when its layout or names are your own, or after a large move, when agents still remember the old layout.
@@ -348,7 +346,7 @@ It has little to do when your files are where everyone expects them: in well-kep
 ## Documentation
 
 - [Guide](https://trodden.pzza.works/guide): every command, and the settings for each agent
-- [Desire lines in code](https://trodden.pzza.works/research/desire-lines), [Talking signs](https://trodden.pzza.works/research/talking-signs) and [Files that moved](https://trodden.pzza.works/research/files-that-moved): the experiments behind the results
+- [As discussed](https://trodden.pzza.works/research/as-discussed), [Talking signs](https://trodden.pzza.works/research/talking-signs) and [Silent searches](https://trodden.pzza.works/research/silent-searches): the experiments behind the results
 
 ## Development
 
