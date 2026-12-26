@@ -361,6 +361,32 @@ fn found_missing(session: &Session, at: usize, repo: &Repo, name: &str, input: &
     out
 }
 
+/// The repository a search looked in, when it was only one.
+pub fn searched(session: &Session, at: usize, repo: &Repo) -> Option<PathBuf> {
+    if repo.join(".git").exists() {
+        return Some(repo.to_path_buf());
+    }
+    let EventKind::Call { name, input, .. } = &session.events[at].kind else { return None };
+    let cwd = session.cwd_at(at).cloned().unwrap_or_else(|| repo.to_path_buf());
+    let mut places = Vec::new();
+    for action in actions(name, input) {
+        match action {
+            Action::Search { path, .. } => places.push(path.map_or_else(|| cwd.clone(), |path| cwd.join(path))),
+            Action::Shell { command } => {
+                for command in shell::parse(&command).0 {
+                    let Some(dir) = folder(&cwd, command.cd.as_deref()) else { continue };
+                    let named: Vec<PathBuf> = command.words.iter().skip(1).filter_map(|word| place(&dir, word)).filter(|path| path != &dir && path.exists()).collect();
+                    places.extend(if named.is_empty() { vec![dir] } else { named });
+                }
+            }
+            _ => {}
+        }
+    }
+    // Seen from a file inside it, a folder counts as its own repository.
+    let owners: BTreeSet<String> = places.iter().filter_map(|place| Some(repo.owner(&repo.relative(&normalize(place))?.join("_").to_string_lossy()))).collect();
+    owners.first().filter(|owner| owners.len() == 1 && !owner.is_empty()).map(|owner| repo.join(owner))
+}
+
 /// The repository files a call read successfully.
 fn opened(session: &Session, at: usize, repo: &Repo) -> Vec<String> {
     let EventKind::Call { name, input, .. } = &session.events[at].kind else { return Vec::new() };

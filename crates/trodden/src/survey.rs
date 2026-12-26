@@ -3,11 +3,11 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::process::Command;
 
 use agent_sessions::map_sessions;
 use serde::Serialize;
 
+use crate::git;
 use crate::miss::{Kind, Miss, commonplace, footprint, misses, owner, telling, tokens};
 use crate::moves::moves;
 use crate::order::{stands, works_again};
@@ -303,11 +303,7 @@ fn line(walks: &[Walk], here: &BTreeMap<usize, Vec<&Miss>>, repo: &Repo, ghosts:
 
 /// Files and folders the repository's history has deleted or moved away.
 fn deleted(repo: &Path) -> HashSet<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["log", "--no-renames", "--diff-filter=D", "--name-only", "--relative", "--format="])
-        .output();
+    let output = git::command(repo, &["log", "--no-renames", "--diff-filter=D", "--name-only", "--relative", "--format="]).output();
     let mut out = HashSet::new();
     for line in output.iter().filter(|output| output.status.success()).flat_map(|output| output.stdout.split(|byte| *byte == b'\n')) {
         let path = String::from_utf8_lossy(line);

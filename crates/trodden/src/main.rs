@@ -1,7 +1,9 @@
 //! trodden: the paths coding agents wear into a codebase.
 
+mod git;
 mod miss;
 mod moves;
+mod names;
 mod order;
 mod pave;
 mod repo;
@@ -101,11 +103,13 @@ fn main() -> anyhow::Result<ExitCode> {
     match cli.command {
         Command::Survey { min, top, json } => {
             let mut survey = survey::survey(&Repo::open(&repo));
+            let all = survey.lines.len();
             survey.lines.retain(|line| line.sessions >= min);
+            let rarer = all - survey.lines.len();
             if json {
                 println!("{}", serde_json::to_string_pretty(&survey)?);
             } else {
-                print(&survey, top, min);
+                print(&survey, top, min, rarer);
             }
         }
         Command::Pave { min, write } => {
@@ -117,7 +121,7 @@ fn main() -> anyhow::Result<ExitCode> {
                 if let Some(file) = write {
                     let gone = pave::prune(&file, &repo)?;
                     if gone > 0 {
-                        eprintln!("{gone} stale signposts taken out of {}", file.display());
+                        eprintln!("{gone} stale signpost{} taken out of {}", if gone == 1 { "" } else { "s" }, file.display());
                     }
                 }
                 return Ok(ExitCode::SUCCESS);
@@ -126,7 +130,7 @@ fn main() -> anyhow::Result<ExitCode> {
             match write {
                 Some(file) => {
                     pave::write(&file, &block)?;
-                    eprintln!("{} signposts in {}", worn.len(), file.display());
+                    eprintln!("{} signpost{} in {}", worn.len(), if worn.len() == 1 { "" } else { "s" }, file.display());
                 }
                 None => print!("{block}"),
             }
@@ -146,14 +150,19 @@ fn check(file: &Path, repo: &Path) -> anyhow::Result<ExitCode> {
     Ok(if stale.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
-fn print(survey: &Survey, top: usize, min: usize) {
+fn print(survey: &Survey, top: usize, min: usize, rarer: usize) {
     let agents: Vec<String> = survey.agents.iter().map(|(agent, count)| format!("{agent} {count}")).collect();
     println!("{} sessions ({})", survey.sessions, if agents.is_empty() { "none".into() } else { agents.join(", ") });
     if survey.unreadable > 0 {
         println!("{} transcripts could not be read", survey.unreadable);
     }
     if survey.lines.is_empty() {
-        let hint = if min > 1 { " Try --min 1." } else { "" };
+        // Nothing to see below the limit either is no reason to try it.
+        let hint = match rarer {
+            0 => String::new(),
+            1 => format!(" --min 1 shows the one that fewer than {min} made."),
+            _ => format!(" --min 1 shows the {rarer} that fewer than {min} made."),
+        };
         println!("No guess was made by {min} or more sessions.{hint}");
         if !survey.moves.is_empty() {
             let count = survey.moves.len();

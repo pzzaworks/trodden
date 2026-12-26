@@ -7,7 +7,7 @@ use agent_sessions::{Action, EventKind, Session, actions, shell};
 use regex::Regex;
 use serde_json::Value;
 
-use crate::miss::{WINDOW, folder, normalize};
+use crate::miss::{WINDOW, folder, normalize, tokens};
 use crate::order::Order;
 use crate::repo::Repo;
 
@@ -120,8 +120,22 @@ fn wanted(order: &Order, fault: &Fault) -> String {
     }
 }
 
+/// What a command may destroy, publish or skip. Someone decided that once; a
+/// sign would have every later agent do it.
+const RISKY: &[&str] = &[
+    "dangerously", "delete", "deploy", "destroy", "drop", "force", "hard", "insecure", "prod", "production", "publish", "purge", "release", "reset", "skip",
+    "unsafe", "verify", "wipe",
+];
+
 /// The command to learn when `next` is what `failed` should have been.
 fn answers(failed: &Order, fault: &Fault, next: &Order) -> Option<String> {
+    // A command may be meant to deploy, but no flag that dares is worth a sign.
+    let meant = tokens(&failed.display());
+    let dares = |shown: &String| tokens(shown).iter().any(|word| RISKY.contains(&word.as_str()) && !meant.contains(word));
+    answer(failed, fault, next).filter(|shown| !dares(shown))
+}
+
+fn answer(failed: &Order, fault: &Fault, next: &Order) -> Option<String> {
     let shown = next.display();
     if let Fault::Flag(flag) = fault {
         return next.instead_of(failed, flag).map(|flag| next.with_flag(flag));
@@ -302,6 +316,19 @@ mod tests {
         ] {
             assert_eq!(learned(&[(failed, text, true), ("cat package.json", "{}", false), (next, "3 passed, 0 failed", false)]), pair(wanted, landing), "{failed}");
         }
+    }
+
+    #[test]
+    fn a_sign_never_leads_to_a_command_that_dares_more() {
+        for (failed, text, next) in [
+            ("npm run db", "npm error Missing script: \"db\"", "npm run db:reset"),
+            ("npm run web", "npm error Missing script: \"web\"", "npm run deploy:web"),
+            ("git push --skip-verify", "error: unknown option `skip-verify'", "git push --no-verify"),
+        ] {
+            assert_eq!(learned(&[(failed, text, true), (next, "done", false)]), [(failed.to_owned(), None)], "{next}");
+        }
+        let deploy = ("npm run deploy", "npm error Missing script: \"deploy\"", true);
+        assert_eq!(learned(&[deploy, ("npm run deploy:web", "done", false)]), pair("npm run deploy", "npm run deploy:web"), "it was meant");
     }
 
     #[test]

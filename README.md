@@ -59,6 +59,7 @@ The failed calls are still in the transcripts. Trodden collects them and writes 
 - **Watches where sessions went next.** A sign points to the file that sessions with this guess opened and other sessions did not, so it works when the names have nothing in common.
 - **Speaks up at the right moment.** After `trodden init`, agents get the signs as they start, and the way to the right file or command after a wrong guess.
 - **Knows moved files from the first day.** Git remembers renames, so an agent that asks for an old path hears the new one before any session got lost there.
+- **Knows renamed functions too.** A search for `getUser` that finds nothing is answered with the name it has today, or with the commit that took it out.
 - **Checks its own signs.** Every sign says how many sessions stand behind it. `trodden check` fails when its file or script is gone, and `trodden pave --write` takes it out.
 - **Stays local.** One binary, no account, no server, no telemetry.
 
@@ -133,10 +134,11 @@ Running it again replaces only what is between the two markers. When there is no
 `trodden init` finds Claude Code, Codex, OpenCode, Gemini, Qwen, Droid, CodeBuddy, Cursor and Copilot, and adds its hooks to their own settings. Your other hooks stay as they are, and running it again changes nothing.
 
 - **As a session starts**, the agent gets the signs that at least two earlier sessions agree on. They refresh themselves once a day, and nothing is written into your repository.
-- **After a wrong guess**, it reads where git saw the file go, where earlier sessions ended up, or which files here carry the same name. After a wrong command, it reads what worked:
+- **After a wrong guess**, it reads where git saw the file go, what a function is called today, where earlier sessions ended up, or which files here carry the same name. After a wrong command, it reads what worked:
 
   ```text
   - `src/lib/mailer.mjs` moved to `server/post/courier.mjs`.
+  - `getUser` is called `fetchUser` today, in `src/user.ts`.
   - For `src/middleware/auth.js`, earlier sessions ended up in `server/gate/gatekeeper.mjs`.
   - `npm start` does not work here; earlier sessions ran `npm run serve` instead.
   ```
@@ -169,6 +171,7 @@ A command counts as wrong only when the output says so: no such script or target
 - At least two sessions went on to the same other command, it does the same work, and most sessions that found an answer agree on it. This holds for `--min 1` too.
 - That other command worked. Behind a pipe or a `;`, where the exit code is hidden, its output must show no trouble.
 - The wrong command did not run in any session after it had failed.
+- The other command dares no more than the wrong one. `npm run db` never leads to `npm run db:reset`, and no sign teaches a flag such as `--force` or `--no-verify`.
 
 A sign holds only the name of a command: the tool, the script, the package or folder, and for a wrong flag the name of that flag. Variables, values and all other arguments are left out, and a name that looks like a key or an address gets no sign.
 
@@ -179,9 +182,13 @@ Trodden compares the last 3000 commits, for at most 3 seconds, and follows each 
 ```text
 $ trodden survey
 0 sessions (none)
-No guess was made by 2 or more sessions. Try --min 1.
+No guess was made by 2 or more sessions.
 Git knows the new place of 1 moved path. After `trodden init`, an agent that asks for an old one is told.
 ```
+
+### Renamed functions
+
+When a search for a name that only code would have, such as `getUser` or `max_tries`, finds nothing, Trodden looks for the commit that took it out. If one other word stands in its place there and is still in the code, that is the new name. If not, the agent hears which commit removed it, and stops looking. The lookup ends after 2 seconds, and it stays silent when the name is elsewhere in the project or was never there.
 
 ### Signs that expire
 

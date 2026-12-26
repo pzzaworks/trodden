@@ -11,7 +11,8 @@ use anyhow::Context;
 use ignore::WalkBuilder;
 use serde_json::{Value, json};
 
-use crate::miss::{Kind, everywhere, missed, stem};
+use crate::miss::{Kind, everywhere, missed, searched, stem};
+use crate::names::{Fate, fates};
 use crate::order::{stands, works_again};
 use crate::pave::{self, Sign};
 use crate::repo::Repo;
@@ -71,6 +72,7 @@ fn after(agent: &str, payload: &Value) -> anyhow::Result<Option<String>> {
     }
     let known = recall(&repo, |known| !known.signs.is_empty())?;
     let mut lines = Vec::new();
+    let place = searched(&session, 0, &repo);
     for wanted in slips.iter().take(4) {
         let landing = known.signs.get(&key(&repo, Kind::Command, wanted));
         if let Some(landing) = landing.filter(|landing| stands(landing, &repo) && !works_again(wanted, Some(landing), &repo)) {
@@ -83,6 +85,18 @@ fn after(agent: &str, payload: &Value) -> anyhow::Result<Option<String>> {
         if let Some(today) = moved {
             lines.push(format!("- `{wanted}` moved to `{today}`."));
             continue;
+        }
+        // And what git saw become of a name.
+        if let Some(place) = place.as_deref().filter(|_| *kind == Kind::Search) {
+            let fates = fates(place, wanted);
+            if !fates.is_empty() {
+                let within = place.strip_prefix(&*repo).unwrap_or(Path::new(""));
+                lines.extend(fates.iter().map(|fate| match fate {
+                    Fate::Renamed { old, now, file } => format!("- `{old}` is called `{now}` today, in `{}`.", within.join(file).display()),
+                    Fate::Removed { old, commit, day } => format!("- `{old}` is no longer in the code; commit `{commit}` took it out on {day}."),
+                }));
+                continue;
+            }
         }
         let landing = known.signs.get(&key(&repo, *kind, wanted)).filter(|landing| repo.join(landing).exists());
         match (kind, landing) {

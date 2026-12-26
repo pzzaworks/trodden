@@ -2,11 +2,11 @@
 //! paths that exist today.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::process::Stdio;
 use std::time::{Duration, Instant};
+
+use crate::git::{collect, command};
 
 /// How far back to look. Renames are found by comparing contents, so every
 /// commit costs something.
@@ -23,45 +23,15 @@ pub fn moves(repo: &Path) -> BTreeMap<String, String> {
 
 /// The renames in the history, the newest first.
 fn renames(repo: &Path) -> std::io::Result<Vec<(String, String)>> {
-    let git = |args: &[&str]| {
-        let mut command = Command::new("git");
-        command.arg("-C").arg(repo).args(args).stderr(Stdio::null()).stdout(Stdio::piped());
-        command
-    };
-    let mut list = git(&["rev-list", "--no-merges", &format!("--max-count={COMMITS}"), "HEAD"]).stdin(Stdio::null()).spawn()?;
+    let mut list = command(repo, &["rev-list", "--no-merges", &format!("--max-count={COMMITS}"), "HEAD"]).spawn()?;
     let commits = list.stdout.take().map_or_else(Stdio::null, Stdio::from);
-    let compare = git(&["diff-tree", "--stdin", "-r", "-M70%", "-l400", "--diff-filter=R", "--name-status", "--no-commit-id", "--relative", "-z"]).stdin(commits).spawn();
-    let mut compare = match compare {
-        Ok(compare) => compare,
-        Err(error) => {
-            list.kill()?;
-            list.wait()?;
-            return Err(error);
-        }
-    };
-    let mut output = compare.stdout.take().expect("a piped output");
-    let (send, receive) = mpsc::channel();
-    let reader = std::thread::spawn(move || {
-        let mut part = vec![0; 1 << 16];
-        while let Ok(count @ 1..) = output.read(&mut part) {
-            if send.send(part[..count].to_vec()).is_err() {
-                break;
-            }
-        }
-    });
-    let end = Instant::now() + PATIENCE;
-    let mut text = Vec::new();
-    while let Ok(part) = receive.recv_timeout(end.saturating_duration_since(Instant::now())) {
-        text.extend(part);
-    }
-    // Both have ended by now, or have had their time. An error here only says
-    // that they were already gone.
-    for child in [&mut compare, &mut list] {
-        child.kill().ok();
-        child.wait()?;
-    }
-    drop(receive);
-    reader.join().ok();
+    let compare = command(repo, &["diff-tree", "--stdin", "-r", "-M70%", "-l400", "--diff-filter=R", "--name-status", "--no-commit-id", "--relative", "-z"]).stdin(commits).spawn();
+    let text = compare.and_then(|mut compare| collect(&mut compare, Instant::now() + PATIENCE));
+    // It has nobody left to write to. An error here only says that it was
+    // already gone.
+    list.kill().ok();
+    list.wait()?;
+    let text = text?;
     // Without the last piece, which may be cut in the middle of a name.
     let whole = text.iter().rposition(|byte| *byte == 0).unwrap_or(0);
     let fields: Vec<String> = text[..whole].split(|byte| *byte == 0).map(|field| String::from_utf8_lossy(field).into_owned()).collect();

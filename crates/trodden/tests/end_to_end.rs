@@ -110,7 +110,7 @@ fn a_repeated_command_mistake_is_learned_without_its_arguments() {
     // A failing test is no wrong command, and one session is no habit.
     session("two", &[("npm run lint", "Exit code 1\n3 errors", true), ("pnpm test:unit", "ok", false), ("yarn lint", "command not found: yarn", true), ("npm run lint", "ok", false)]);
     let survey = || String::from_utf8(trodden(home.path(), &repo, &["survey"]).stdout).unwrap();
-    assert!(survey().contains("No guess was made by 2 or more sessions."), "{}", survey());
+    assert!(survey().contains("No guess was made by 2 or more sessions. --min 1 shows the one that fewer than 2 made.\n"), "{}", survey());
 
     session("three", &[("npm test 2>&1 | tail -5", missing, false), ("cat package.json", "{}", false), ("pnpm run test:unit", "5 passed", false)]);
     assert!(survey().contains("  2x  npm test\n      -> pnpm test:unit  "), "{}", survey());
@@ -135,6 +135,26 @@ fn a_repeated_command_mistake_is_learned_without_its_arguments() {
     assert_eq!(failed("npm test", missing), "", "a kept sign expires too");
     assert!(trodden(home.path(), &repo, &["pave", "--write", file]).status.success());
     assert!(!text().contains("test:unit"), "{}", text());
+}
+
+#[test]
+fn a_renamed_function_is_known_before_any_session() {
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let repo = repo.path().canonicalize().unwrap();
+    git(&repo, &["init", "-q"]);
+    let write = |text: &str, message: &str| {
+        std::fs::write(repo.join("user.ts"), text).unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", message]);
+    };
+    write("export function getUser(id: string) {\n  return id;\n}\nexport const oldLimit = 3;\n", "Start");
+    write("export function fetchUser(id: string) {\n  return id;\n}\n", "Rename");
+    let search = |tool: &str, input: Value| nudge(home.path(), json!({ "hook_event_name": "PostToolUse", "cwd": repo, "tool_name": tool, "tool_input": input, "tool_response": { "mode": "files_with_matches", "filenames": [], "numFiles": 0 } }));
+    assert_eq!(search("Grep", json!({ "pattern": "getUser\\\\(" })), "- `getUser` is called `fetchUser` today, in `user.ts`.");
+    let gone = search("Grep", json!({ "pattern": "oldLimit" }));
+    assert!(gone.starts_with("- `oldLimit` is no longer in the code; commit `"), "{gone}");
+    assert_eq!(search("Grep", json!({ "pattern": "neverHere" })), "");
+    assert_eq!(search("Grep", json!({ "pattern": "fetchUser", "path": "docs" })), "", "it is there, only not where the search looked");
 }
 
 #[test]
