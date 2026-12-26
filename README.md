@@ -65,13 +65,21 @@ Every session begins with nothing. It lists the folders, searches for a word, op
 
 It is not gone from your disk. The transcripts say which files each request needed and what the agent told you in the end. Trodden gives that to the next session as it starts.
 
-They also show the wrong turns. A coding agent arrives with a guess: authentication will be in `src/middleware/auth.js`. Yours is not. The read fails, the agent searches, and what it learned ends with the session. The next one makes the same guess.
+What makes it work:
+
+- **Word for word.** A summary drops the number you need. The last answers arrive as they were given.
+- **It comes back when you do.** When you return to something, the answer to it comes along with your request, even after hundreds of others.
+- **Any model gains.** A strong one saves the steps of searching old logs. A smaller one can do work that it would otherwise have to ask you about.
+- **Nothing to keep up.** No notes, no model, no account. The map is drawn from the code of today.
+
+The logs also show the wrong turns. A coding agent arrives with a guess: authentication will be in `src/middleware/auth.js`. Yours is not. The read fails, the agent searches, and what it learned ends with the session. The next one makes the same guess.
 
 The failed calls are still in the transcripts. Trodden collects them and writes down where they should have led, in a block your agent reads before it guesses.
 
 ## Features
 
 - **Hands over the last answers.** A new session reads what earlier ones were asked, what they changed and what they told you, newest first. What does not fit is found with `trodden trail <words>`.
+- **Finds the talk you mean.** "The search we talked about" is enough. The session gets the answer from back then together with your request.
 - **Draws a map.** The files that sessions needed most, what each is for, and the line of every name in it. It is drawn anew from the code at each start, so the lines are right.
 - **Gives it to subagents too.** They start without any context, and spend more of their steps on looking around than anyone.
 - **Says how long a file is.** An agent that prints too much at once is shown almost none of it and reads everything again. With the sizes on the map it reads what it can see.
@@ -210,7 +218,7 @@ For an agent without a readable log, have it run `trodden hook --agent <name>` a
 
 ### The trail and the map
 
-A request and the last thing the agent said about it are one entry. An answer of a few words, such as "Done.", is left out, and so is what looks like a password or a key. The newest answer is given almost whole, the ones before it shortened, and the rest by their request.
+A request and the last thing the agent said about it are one entry. An answer of a few words, such as "Done.", is left out, and so is what looks like a password or a key. The newest answer is given almost whole, the ones before it shortened, and the rest by their request. When a prompt shares its less common words with an older entry, that answer is added to the prompt, up to three of them.
 
 For the map, every file counts by the number of requests that opened it, and more when they changed it. What git ignores and what a tool made is not on it. Names are read from the code as it is now, in Rust, TypeScript, JavaScript, Python, Go, Java, Kotlin, Swift, Ruby, PHP, C#, Scala, Dart and Elixir; files in other languages are listed without them.
 
@@ -304,6 +312,17 @@ npm run serve is gone
 `survey`, `pave` and the hooks leave such signs out by themselves. For commands that no file in the repository defines, such as `uv run pytest`, `check` has nothing to compare and does not report them.
 
 ## Results
+
+Ten planning talks about a small shop, each with a plan at the end and no code. Fifty sessions later somebody comes back to each: "OK, let us have the product search that we talked about." We ran what the new sessions wrote and checked four settled details for every talk:
+
+| | Without | With |
+| --- | --- | --- |
+| Details kept, Opus 5.6 | 108 of 120 | 120 of 120 |
+| Details kept, DeepSeek V4.1 Flash | 32 of 40 | 40 of 40 |
+| Steps, Opus 5.6 | 6.1 | 3.9 |
+| Steps, DeepSeek V4.1 Flash | 25.0 | 15.8 |
+
+Where Claude Code had saved the plan in its own memory, Opus kept 40 of 40 details with and without Trodden. Finding the right talk was also measured alone: with 300 other requests on the disk, it came along with the new request in 643 of 672 cases. Full write-up: [As discussed](https://trodden.pzza.works/research/as-discussed).
 
 Six requests in two real Rust projects, to Claude Code with Opus 5.6: four that go on with what an earlier session had looked into, such as "OK, make it five, as discussed", and two that say everything anew. Each ran twice without Trodden and twice with it, in a fresh copy with the log of that earlier session:
 
