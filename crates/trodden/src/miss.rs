@@ -45,6 +45,8 @@ pub struct Miss {
     pub landing: Option<String>,
     /// Every file opened on the way, with the calls and bytes spent by then.
     pub visited: Vec<Stop>,
+    /// The files its answer pointed to, in that order, when the answer came soon.
+    pub cited: Vec<String>,
     /// Tool calls spent between the miss and the landing, the miss included.
     pub calls: usize,
     /// Tool output read on the way.
@@ -63,6 +65,8 @@ static MISSING_PATH: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     .map(|pattern| Regex::new(pattern).expect("a valid pattern"))
     .collect()
 });
+
+static CITED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\w@.+\[\]()/-]*\w\.\w+").expect("a valid pattern"));
 
 static NOT_FOUND: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(does not exist|no such file|file not found|not found:|not found at|ENOENT|cannot find|path not found)").expect("a valid pattern")
@@ -99,7 +103,12 @@ pub fn folder(cwd: &Path, cd: Option<&str>) -> Option<PathBuf> {
             Some(PathBuf::from(std::env::var_os("HOME")?).join(rest.trim_start_matches('/')))
         }
         Some(_) => None,
-        None => Some(cwd.join(cd)),
+        None => {
+            let there = cwd.join(cd);
+            // A hook runs after the call, when the shell may already be there.
+            let arrived = cwd.ends_with(normalize(Path::new(cd))) && !there.exists();
+            Some(if arrived { cwd.to_path_buf() } else { there })
+        }
     }
 }
 
@@ -475,10 +484,12 @@ fn follow(session: &Session, at: usize, repo: &Repo, kind: Kind, wanted: String)
     let opened = |at: usize| opened(session, at, repo).into_iter().filter(|path| owner.is_empty() || owner == repo.owner(path));
     // The same call may have opened the right file beside the wrong one.
     let mut visited: Vec<Stop> = opened(at).map(|path| Stop { path, calls, bytes }).collect();
+    let mut answer = None;
     for next in at + 1..session.events.len() {
         match &session.events[next].kind {
             EventKind::User(_) | EventKind::Notice(_) | EventKind::Compaction { .. } => break,
             EventKind::Call { .. } => {
+                answer = None;
                 if calls > WINDOW {
                     break;
                 }
@@ -490,9 +501,13 @@ fn follow(session: &Session, at: usize, repo: &Repo, kind: Kind, wanted: String)
                 calls += 1;
                 bytes += session.result_of(next).map_or(0, |(text, _)| text.len());
             }
+            // Only what stands after the last call is the answer.
+            EventKind::Agent(text) => answer = Some((next, text)),
             _ => {}
         }
     }
+    let mut cited = answer.map_or_else(Vec::new, |(at, text)| cited(session, at, repo, text, &visited));
+    cited.retain(|path| owner.is_empty() || owner == repo.owner(path));
     // The first of the best matches by name; `max_by_key` alone keeps the last.
     let named = visited.iter().rev().map(|stop| (affinity(kind, &wanted, &stop.path), stop)).filter(|(score, _)| *score > 0).max_by_key(|(score, _)| *score);
     let (landing, calls, bytes) = match named {
@@ -500,7 +515,26 @@ fn follow(session: &Session, at: usize, repo: &Repo, kind: Kind, wanted: String)
         // Nobody arrived by name; the sure cost is only the miss itself.
         None => (None, 1, first),
     };
-    Miss { kind, wanted, landing, visited, calls, bytes, call: None }
+    Miss { kind, wanted, landing, visited, cited, calls, bytes, call: None }
+}
+
+/// The repository files a text points to. An agent often finds the answer in
+/// the output of a search and never opens the file, but it says where it is.
+fn cited(session: &Session, at: usize, repo: &Repo, text: &str, visited: &[Stop]) -> Vec<String> {
+    let cwd = session.cwd_at(at).cloned().unwrap_or_else(|| repo.to_path_buf());
+    let mut out: Vec<String> = Vec::new();
+    for hit in CITED.find_iter(text) {
+        let whole = inside(repo, &cwd, hit.as_str()).filter(|path| repo.join(path).is_file());
+        // A file it had opened may go by its name alone.
+        let short = || {
+            let mut same = visited.iter().filter(|stop| Path::new(&stop.path).ends_with(hit.as_str()));
+            same.next().filter(|_| same.next().is_none()).map(|stop| stop.path.clone())
+        };
+        if let Some(path) = whole.or_else(short).filter(|path| !out.contains(path)) {
+            out.push(path);
+        }
+    }
+    out
 }
 
 /// Every repository file a session opened.
@@ -584,6 +618,26 @@ mod tests {
     }
 
     #[test]
+    fn the_answer_says_where_it_was() {
+        let dir = repo();
+        let repo = Repo::open(dir.path());
+        let ask = |after: Vec<EventKind>| {
+            let script = Script::new(dir.path()).call("Bash", json!({"command": "cat src/auth.ts; grep -rn limit ."}), "cat: src/auth.ts: No such file or directory\nserver/gatekeeper.ts:3:limit", false);
+            let mut events = script.0;
+            events.extend(after.into_iter().map(|kind| Event { cwd: Some(dir.path().into()), at: None, kind }));
+            misses(&Session { agent: "x".into(), id: "s".into(), cwd: Some(dir.path().into()), sidechain: false, conversation: None, events }, &repo)[0].cited.clone()
+        };
+        let says = |text: &str| EventKind::Agent(text.into());
+        let look = || EventKind::Call { id: "9".into(), name: "Read".into(), input: json!({"file_path": "server/gatekeeper.ts"}) };
+        std::fs::create_dir_all(dir.path().join("server")).unwrap();
+        std::fs::write(dir.path().join("server/gatekeeper.ts"), "").unwrap();
+        assert_eq!(ask(vec![says("40 requests (`server/gatekeeper.ts:3`). `src/auth.ts` does not exist.")]), ["server/gatekeeper.ts"], "it was never opened");
+        assert_eq!(ask(vec![look(), says("See gatekeeper.ts.")]), ["server/gatekeeper.ts"], "opened before, so its name will do");
+        assert!(ask(vec![says("Maybe server/gatekeeper.ts."), look()]).is_empty(), "a thought on the way is no answer");
+        assert!(ask(vec![EventKind::User("no".into()), says("server/gatekeeper.ts")]).is_empty(), "that answers something else");
+    }
+
+    #[test]
     fn a_file_the_agent_made_is_no_landing() {
         let dir = repo();
         let made = dir.path().join("README.md");
@@ -604,6 +658,18 @@ mod tests {
             .misses();
         let wanted: Vec<&str> = found.iter().map(|miss| miss.wanted.as_str()).collect();
         assert_eq!(wanted, ["server/auth.ts", "server/middleware"]);
+    }
+
+    #[test]
+    fn a_shell_that_has_arrived_does_not_go_there_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("app/src");
+        std::fs::create_dir_all(&src).unwrap();
+        for (from, cd, to) in [(dir.path(), "app/src", src.as_path()), (&src, "app/src", &src), (&src, "./src/", &src)] {
+            assert_eq!(folder(from, Some(cd)).map(|found| normalize(&found)).as_deref(), Some(to), "{cd}");
+        }
+        std::fs::create_dir_all(src.join("src")).unwrap();
+        assert_eq!(folder(&src, Some("src")), Some(src.join("src")), "a folder of the same name inside");
     }
 
     #[test]

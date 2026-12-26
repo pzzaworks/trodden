@@ -253,6 +253,27 @@ pub fn subject(repo: &Repo, kind: Kind, wanted: &str) -> (bool, String, String) 
     (false, owner(repo, kind, wanted), if words.is_empty() || commonplace(kind, wanted) { wanted.to_owned() } else { words })
 }
 
+/// The file that most of the answers pointed to. When two are named equally
+/// often, the one named first is what the answer was about.
+fn pointed(here: &BTreeMap<usize, Vec<&Miss>>) -> Option<String> {
+    let mut votes: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let mut answered = 0;
+    for found in here.values() {
+        let named: BTreeSet<&str> = found.iter().flat_map(|miss| &miss.cited).map(String::as_str).collect();
+        let first: BTreeSet<&str> = found.iter().filter_map(|miss| miss.cited.first()).map(String::as_str).collect();
+        answered += usize::from(!named.is_empty());
+        for path in named {
+            let (all, before) = votes.entry(path).or_default();
+            *all += 1;
+            *before += usize::from(first.contains(path));
+        }
+    }
+    let best = *votes.values().max()?;
+    let mut leaders = votes.iter().filter(|(_, count)| **count == best);
+    let (path, _) = leaders.next().filter(|_| leaders.next().is_none())?;
+    (best.0 >= 2 && best.0 * 2 > answered).then(|| (*path).to_owned())
+}
+
 /// The file most of these walkers opened and few of the others did. A file
 /// everybody opens is a crossroads, not an answer.
 fn crowd(walks: &[Walk], here: &BTreeMap<usize, Vec<&Miss>>) -> Option<String> {
@@ -270,13 +291,12 @@ fn crowd(walks: &[Walk], here: &BTreeMap<usize, Vec<&Miss>>) -> Option<String> {
         let elsewhere = others.iter().filter(|walk| walk.footprint.contains(path)).count();
         count as f64 / arrived as f64 - elsewhere as f64 / others.len().max(1) as f64
     };
-    votes
-        .into_iter()
-        .filter(|(_, count)| *count >= 2)
-        .map(|(path, count)| (score(path, count), path))
-        .filter(|(score, _)| *score >= 0.5)
-        .max_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.cmp(a.1)))
-        .map(|(_, path)| path.to_owned())
+    let mut found: Vec<(f64, &str)> = votes.into_iter().filter(|(_, count)| *count >= 2).map(|(path, count)| (score(path, count), path)).filter(|(score, _)| *score >= 0.5).collect();
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // Files that were always opened together do not say which one was meant,
+    // and a wrong sign costs more than none.
+    let tied = found.len() > 1 && found[0].0.total_cmp(&found[1].0).is_eq();
+    found.first().filter(|_| !tied).map(|(_, path)| (*path).to_owned())
 }
 
 /// What each conversation says, once each.
@@ -385,7 +405,7 @@ fn line(walks: &[Walk], here: &BTreeMap<usize, Vec<&Miss>>, repo: &Repo, ghosts:
     let agreed = landings.iter().map(|landing| repo.owner(landing)).collect::<BTreeSet<_>>().len() < 2;
     let named = moved.or_else(|| most_common(landings.into_iter()).filter(|landing| agreed && exists(landing)));
     let by_crowd = named.is_none();
-    let landing = named.or_else(|| crowd(walks, here).filter(|landing| exists(landing) && !commonplace(kind, &wanted)));
+    let landing = named.or_else(|| pointed(here).or_else(|| crowd(walks, here)).filter(|landing| exists(landing) && !commonplace(kind, &wanted)));
     // One session's spellings are one walk: count its longest, not their sum.
     let cost = |miss: &Miss| {
         let stop = miss.visited.iter().find(|stop| Some(&stop.path) == landing.as_ref());
@@ -429,7 +449,7 @@ mod tests {
 
     fn miss(kind: Kind, wanted: &str, landing: Option<&str>, visited: &[&str]) -> Miss {
         let visited = visited.iter().enumerate().map(|(at, path)| Stop { path: (*path).into(), calls: at + 2, bytes: 100 }).collect();
-        Miss { kind, wanted: wanted.into(), landing: landing.map(Into::into), visited, calls: 1, bytes: 10, call: None }
+        Miss { kind, wanted: wanted.into(), landing: landing.map(Into::into), visited, cited: Vec::new(), calls: 1, bytes: 10, call: None }
     }
 
     fn lines(walks: &[Walk], repo: &Path, ghosts: &HashSet<String>, moves: &BTreeMap<String, String>) -> Vec<Line> {
@@ -474,6 +494,19 @@ mod tests {
         let landings: Vec<_> = found.iter().map(|line| (line.wanted.as_str(), line.landing.as_deref().unwrap(), line.by_crowd)).collect();
         assert_eq!(landings, [("auth.ts", "gatekeeper.ts", true), ("payment.ts", "till.ts", true)], "start.ts is a crossroads");
         assert_eq!(found[0].calls, 6, "the cost runs until the landing");
+    }
+
+    #[test]
+    fn files_opened_together_are_told_apart_by_the_answer() {
+        let dir = repo(&["till.ts", "till.test.ts", "tax.ts"]);
+        let look = |cited: &[&str]| walk("a", vec![Miss { cited: cited.iter().map(|path| (*path).into()).collect(), ..miss(Kind::Path, "payment.ts", None, &["till.test.ts", "till.ts"]) }]);
+        let landing = |walks: &[Walk]| lines(walks, dir.path(), &HashSet::new(), &BTreeMap::new())[0].landing.clone();
+        let other = || walk("a", vec![]);
+        assert_eq!(landing(&[look(&[]), look(&[]), other()]), None, "nothing tells the two apart");
+        assert_eq!(landing(&[look(&["till.ts"]), look(&["till.ts", "till.test.ts"]), other()]).as_deref(), Some("till.ts"));
+        assert_eq!(landing(&[look(&["till.ts", "tax.ts"]), look(&["till.ts", "tax.ts"])]).as_deref(), Some("till.ts"), "named first");
+        assert_eq!(landing(&[look(&["till.ts"]), look(&["tax.ts"])]), None, "they disagree");
+        assert_eq!(landing(&[look(&["tax.ts"]), look(&["tax.ts"])]).as_deref(), Some("tax.ts"), "nobody opened it");
     }
 
     #[test]

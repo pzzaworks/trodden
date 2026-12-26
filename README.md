@@ -56,7 +56,7 @@ The failed calls are still in the transcripts. Trodden collects them and writes 
 - **Finds the misses.** Reads of files that do not exist and searches that return nothing.
 - **Learns wrong commands.** `npm start` fails because there is no such script, `npm run serve` works: when two sessions made the same correction, it becomes a sign. A test that fails because of the code teaches nothing.
 - **Groups them.** `src/services/payment.js`, `**/payment*` and `**/*payment*` are three ways of asking for one thing.
-- **Watches where sessions went next.** A sign points to the file that sessions with this guess opened and other sessions did not, so it works when the names have nothing in common.
+- **Watches where sessions went next.** A sign points to the file that the answers named, or that sessions with this guess opened and others did not, so it works when the names have nothing in common. When two files are equally likely, there is no sign.
 - **Speaks up at the right moment.** After `trodden init`, agents get the signs as they start, and the way to the right file or command after a wrong guess.
 - **Knows moved files from the first day.** Git remembers renames, so an agent that asks for an old path hears the new one before any session got lost there.
 - **Knows renamed functions too.** A search for `getUser` that finds nothing is answered with the name it has today, or with the commit that took it out.
@@ -264,7 +264,17 @@ npm run serve is gone
 
 ## Results
 
-A small shop with unusual file names, four questions, two agents (Claude Code with Haiku and OpenCode with GLM 5.3 Flash), each question asked twice before and twice after the signs:
+A small shop with unusual file names, and four questions that ask for files where other projects have them. Claude Code with Opus 5.6 answered each four times without Trodden and four times with its hooks:
+
+| | Without | With |
+| --- | --- | --- |
+| Tool calls, 16 sessions | 36 | 20 |
+| Seconds for a session | 7.7 | 5.7 |
+| Right answers | 16 of 16 | 16 of 16 |
+
+The signs save the search that every new session starts with. In a famous project that the model knows by heart they save less: in Vite, 32 calls became 28. Full write-up: [Talking signs](https://trodden.pzza.works/research/talking-signs).
+
+Small models walk further. The same shop with unusual file names, four questions, two agents (Claude Code with Haiku and OpenCode with GLM 5.3 Flash), each question asked twice before and twice after the signs:
 
 | | Calls before | Calls after | Answered before | Answered after |
 | --- | --- | --- | --- | --- |
