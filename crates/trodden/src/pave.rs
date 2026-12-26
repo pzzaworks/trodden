@@ -1,7 +1,7 @@
 //! Turns worn lines into signposts an agent reads before it guesses.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::bail;
 use serde::{Deserialize, Serialize};
@@ -93,10 +93,10 @@ fn cut(text: &str) -> Option<(&str, &str, &str)> {
 
 /// Takes the signposts that no longer hold out of a file, and the block with
 /// the last of them. Returns how many went.
-pub fn prune(file: &Path, repo: &Path) -> anyhow::Result<usize> {
+pub fn prune(file: &Path, places: &[PathBuf]) -> anyhow::Result<usize> {
     let text = if file.exists() { std::fs::read_to_string(file)? } else { return Ok(0) };
     let Some((before, block, after)) = cut(&text) else { return Ok(0) };
-    let (stale, sound): (Vec<&str>, Vec<&str>) = block.lines().partition(|line| !problems(line, repo).is_empty());
+    let (stale, sound): (Vec<&str>, Vec<&str>) = block.lines().partition(|line| !wrong(line, places).is_empty());
     if stale.is_empty() {
         return Ok(0);
     }
@@ -111,8 +111,16 @@ pub fn prune(file: &Path, repo: &Path) -> anyhow::Result<usize> {
 }
 
 /// Signposts that lead nowhere, or warn about something that works by now.
-pub fn stale(text: &str, repo: &Path) -> Vec<String> {
-    cut(text).into_iter().flat_map(|(_, block, _)| block.lines()).flat_map(|line| problems(line, repo)).collect()
+pub fn stale(text: &str, places: &[PathBuf]) -> Vec<String> {
+    cut(text).into_iter().flat_map(|(_, block, _)| block.lines()).flat_map(|line| wrong(line, places)).collect()
+}
+
+/// What is wrong with a sign in the first of these places, unless it holds in
+/// one of them.
+fn wrong(line: &str, places: &[PathBuf]) -> Vec<String> {
+    let mut found = places.iter().map(|place| problems(line, place));
+    let first = found.next().unwrap_or_default();
+    if first.is_empty() || found.any(|problems| problems.is_empty()) { Vec::new() } else { first }
 }
 
 fn problems(line: &str, repo: &Path) -> Vec<String> {
@@ -154,9 +162,9 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert_eq!(text.matches(START).count(), 1);
         assert!(text.starts_with("# Notes\n") && text.contains("- `guard.ts` (not `auth.ts`, `session.ts`; 2 sessions)"));
-        assert!(stale(&text, dir.path()).is_empty());
+        assert!(stale(&text, &[dir.path().into()]).is_empty());
         std::fs::rename(dir.path().join("guard.ts"), dir.path().join("auth.ts")).unwrap();
-        assert_eq!(stale(&text, dir.path()), ["guard.ts is gone", "auth.ts exists now"]);
+        assert_eq!(stale(&text, &[dir.path().into()]), ["guard.ts is gone", "auth.ts exists now"]);
     }
 
     #[test]
@@ -167,9 +175,9 @@ mod tests {
         let block = signposts(&[&one, &two]);
         assert!(block.contains("- Run `pnpm test:unit` (not `npm test`; 2 sessions)\n"), "{block}");
         scripts(r#""test:unit":"x","lint":"x""#);
-        assert!(stale(&block, dir.path()).is_empty(), "the lint script is there, but yarn is not");
+        assert!(stale(&block, &[dir.path().into()]).is_empty(), "the lint script is there, but yarn is not");
         scripts(r#""test":"x","lint":"x""#);
-        assert_eq!(stale(&block, dir.path()), ["pnpm test:unit is gone", "npm test works now"]);
+        assert_eq!(stale(&block, &[dir.path().into()]), ["pnpm test:unit is gone", "npm test works now"]);
     }
 
     #[test]
@@ -179,12 +187,12 @@ mod tests {
         std::fs::write(dir.path().join("guard.ts"), "").unwrap();
         std::fs::write(&file, "# Notes\n").unwrap();
         write(&file, &signposts(&[&line(Kind::Path, "auth.ts", "guard.ts"), &line(Kind::Path, "pay.ts", "till.ts")])).unwrap();
-        assert_eq!(prune(&file, dir.path()).unwrap(), 1);
+        assert_eq!(prune(&file, &[dir.path().into()]).unwrap(), 1);
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("## Where things are\n\n- `guard.ts`") && !text.contains("till.ts"), "{text}");
-        assert_eq!(prune(&file, dir.path()).unwrap(), 0);
+        assert_eq!(prune(&file, &[dir.path().into()]).unwrap(), 0);
         std::fs::remove_file(dir.path().join("guard.ts")).unwrap();
-        assert_eq!(prune(&file, dir.path()).unwrap(), 1);
+        assert_eq!(prune(&file, &[dir.path().into()]).unwrap(), 1);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "# Notes\n");
     }
 }

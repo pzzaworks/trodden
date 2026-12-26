@@ -10,6 +10,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::repo::Repo;
+use crate::stop::stops;
 
 /// How many tool calls after a miss may still count as the same search.
 pub const WINDOW: usize = 12;
@@ -63,8 +64,6 @@ static MISSING_PATH: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     .collect()
 });
 
-static MISSING_GLOB: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)no matches found: (\S+)").expect("a valid pattern"));
-
 static NOT_FOUND: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(does not exist|no such file|file not found|not found:|not found at|ENOENT|cannot find|path not found)").expect("a valid pattern")
 });
@@ -107,7 +106,7 @@ pub fn folder(cwd: &Path, cd: Option<&str>) -> Option<PathBuf> {
 /// `path` as seen from the repository root, when it lies inside it.
 fn inside(repo: &Repo, cwd: &Path, path: &str) -> Option<String> {
     let path = path.trim().trim_end_matches('/');
-    if path.is_empty() || path.starts_with('~') || path.contains(['$', '*', '{', '<', '\n']) {
+    if path.is_empty() || path.starts_with('~') || path.contains(['$', '*', '{', '<']) || !is_tellable(path) {
         return None;
     }
     let absolute = normalize(&cwd.join(path));
@@ -247,6 +246,12 @@ pub fn looks_secret(pattern: &str) -> bool {
     pattern.split(|c: char| !c.is_ascii_alphanumeric()).any(|run| run.len() >= 24 && run.chars().any(|c| c.is_ascii_digit()))
 }
 
+/// Whether an answer may show this name. A line break or a backtick in it would
+/// let whoever named the file write the rest of the answer.
+pub fn is_tellable(name: &str) -> bool {
+    !name.contains(|c: char| c.is_control() || matches!(c, '`' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+}
+
 fn plain(pattern: &str) -> String {
     pattern.replace("\\b", "").replace("\\(", "(").replace("\\.", ".").trim_matches(['^', '$']).to_owned()
 }
@@ -339,11 +344,12 @@ fn found_missing(session: &Session, at: usize, repo: &Repo, name: &str, input: &
                 if !base("").is_some_and(ours) {
                     continue;
                 }
-                for hit in MISSING_GLOB.captures_iter(text) {
+                for stop in stops(&command, text) {
                     // An unquoted `--include=*.ts` is a quoting slip, not a guess.
-                    let slip = hit[1].starts_with('-') || hit[1].contains('$');
-                    if !slip && base(&hit[1]).is_some_and(|dir| looks_inside(repo, &dir, &hit[1])) {
-                        out.push((Kind::Name, shortened(repo, &hit[1])));
+                    let slip = stop.pattern.starts_with('-') || stop.pattern.contains('$');
+                    let dir = folder(&cwd, stop.cd.as_deref().or(moved.as_deref()));
+                    if !slip && dir.is_some_and(|dir| looks_inside(repo, &dir, &stop.pattern)) {
+                        out.push((Kind::Name, shortened(repo, &stop.pattern)));
                     }
                 }
                 if NOTHING.is_match(text) {
@@ -355,7 +361,7 @@ fn found_missing(session: &Session, at: usize, repo: &Repo, name: &str, input: &
             _ => {}
         }
     }
-    out.retain(|(_, wanted)| wanted.len() > 2 && wanted.len() < 160 && !wanted.contains('\n') && !looks_secret(wanted));
+    out.retain(|(_, wanted)| wanted.len() > 2 && wanted.len() < 160 && !wanted.contains(char::is_control) && !looks_secret(wanted));
     out.sort();
     out.dedup();
     out
@@ -363,9 +369,6 @@ fn found_missing(session: &Session, at: usize, repo: &Repo, name: &str, input: &
 
 /// The repository a search looked in, when it was only one.
 pub fn searched(session: &Session, at: usize, repo: &Repo) -> Option<PathBuf> {
-    if repo.join(".git").exists() {
-        return Some(repo.to_path_buf());
-    }
     let EventKind::Call { name, input, .. } = &session.events[at].kind else { return None };
     let cwd = session.cwd_at(at).cloned().unwrap_or_else(|| repo.to_path_buf());
     let mut places = Vec::new();
@@ -384,7 +387,8 @@ pub fn searched(session: &Session, at: usize, repo: &Repo) -> Option<PathBuf> {
     }
     // Seen from a file inside it, a folder counts as its own repository.
     let owners: BTreeSet<String> = places.iter().filter_map(|place| Some(repo.owner(&repo.relative(&normalize(place))?.join("_").to_string_lossy()))).collect();
-    owners.first().filter(|owner| owners.len() == 1 && !owner.is_empty()).map(|owner| repo.join(owner))
+    let only = owners.first().filter(|owner| owners.len() == 1 && !owner.is_empty()).map(|owner| repo.join(owner));
+    only.or_else(|| repo.join(".git").exists().then(|| repo.to_path_buf()))
 }
 
 /// The repository files a call read successfully.
@@ -440,7 +444,7 @@ pub fn misses(session: &Session, repo: &Repo) -> Vec<Miss> {
 
 fn known_before(session: &Session, at: usize, wanted: &str) -> bool {
     session.events[..at].iter().any(|event| match &event.kind {
-        EventKind::Result { text, .. } | EventKind::User(text) => text.contains(wanted),
+        EventKind::Result { text, .. } | EventKind::User(text) | EventKind::Notice(text) => text.contains(wanted),
         EventKind::Call { input, .. } => input.to_string().contains(wanted),
         _ => false,
     })
@@ -473,7 +477,7 @@ fn follow(session: &Session, at: usize, repo: &Repo, kind: Kind, wanted: String)
     let mut visited: Vec<Stop> = opened(at).map(|path| Stop { path, calls, bytes }).collect();
     for next in at + 1..session.events.len() {
         match &session.events[next].kind {
-            EventKind::User(_) | EventKind::Compaction => break,
+            EventKind::User(_) | EventKind::Notice(_) | EventKind::Compaction => break,
             EventKind::Call { .. } => {
                 if calls > WINDOW {
                     break;
@@ -655,6 +659,19 @@ mod tests {
         let grep = |path: &str| Script::new(dir.path()).call("Grep", json!({ "pattern": "limiter", "path": path }), "No matches found", false).misses().len();
         std::fs::create_dir_all(dir.path().join("node_modules/web")).unwrap();
         assert_eq!((grep("node_modules/web"), grep("server"), grep(".")), (0, 1, 1));
+    }
+
+    #[test]
+    fn only_the_shell_says_that_a_pattern_matched_nothing() {
+        let dir = repo();
+        let shell = |command: &str, text: &str| Script::new(dir.path()).call("Bash", json!({ "command": command }), text, false).misses().iter().map(|miss| miss.wanted.clone()).collect::<Vec<_>>();
+        assert!(shell("cat server/notes.txt", "it said no matches found: server/*.toml once").is_empty());
+        assert!(shell("cat server/notes.txt", "zsh: no matches found: server/*.toml").is_empty(), "nobody typed it");
+        assert!(shell("tail ci.log; ls server/*.toml", "job zsh: no matches found: server/*.toml").is_empty());
+        for line in ["zsh: no matches found:", "zsh:1: no matches found:", "(eval):12: no matches found:"] {
+            assert_eq!(shell("cat README.md; ls server/*.toml", &format!("x\n{line} server/*.toml\ny")), ["server/*.toml"], "{line}");
+        }
+        assert_eq!(shell("ls server/{a,b}/*.toml", "(eval):1: no matches found: server/a/*.toml"), ["server/a/*.toml"], "as the shell read it");
     }
 
     #[test]

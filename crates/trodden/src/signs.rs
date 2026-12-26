@@ -6,18 +6,21 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use agent_sessions::setup::{Host, Moment, host_of};
-use agent_sessions::{hook, reply::reply};
+use agent_sessions::{Session, hook, reply::reply};
 use anyhow::Context;
 use ignore::WalkBuilder;
 use serde_json::{Value, json};
 
-use crate::miss::{Kind, everywhere, missed, searched, stem};
+use crate::closed;
+use crate::miss::{Kind, everywhere, is_tellable, missed, searched, stem};
+use crate::moves::moved;
 use crate::names::{Fate, fates};
 use crate::order::{stands, works_again};
 use crate::pave::{self, Sign};
 use crate::repo::Repo;
 use crate::slip::slipped;
-use crate::survey::{Survey, subject, survey};
+use crate::stop::note;
+use crate::survey::{Closed, Survey, subject, survey};
 
 /// Reading every session takes a second or two, so a survey is kept this long.
 const FRESH: Duration = Duration::from_secs(24 * 60 * 60);
@@ -25,11 +28,15 @@ const FRESH: Duration = Duration::from_secs(24 * 60 * 60);
 const EMPTY: Duration = Duration::from_secs(10 * 60);
 /// More signs than this at the start of a session cost more than they save.
 const MOST: usize = 12;
+/// Every subagent pays for its lines, and a session may start hundreds.
+const MOST_FOR_HELPER: usize = 5;
+/// Refused commands to name before the signs.
+const MOST_CLOSED: usize = 3;
 
 /// What to run in an agent, and when.
 pub fn wishes(host: &Host) -> Vec<(Moment, String)> {
     let run = format!("nudge --agent {}", host.id);
-    let mut out: Vec<(Moment, String)> = [Moment::Start, Moment::After, Moment::Failed].map(|moment| (moment, run.clone())).into();
+    let mut out: Vec<(Moment, String)> = [Moment::Start, Moment::Helper, Moment::After, Moment::Failed].map(|moment| (moment, run.clone())).into();
     if host.recorded {
         out.push((Moment::Prompt, format!("hook --agent {}", host.id)));
     }
@@ -38,41 +45,63 @@ pub fn wishes(host: &Host) -> Vec<(Moment, String)> {
 
 /// Answers one hook event, or stays silent.
 pub fn nudge(agent: &str, payload: &str) -> anyhow::Result<Option<String>> {
-    if host_of(agent).is_some_and(|host| host.recorded) {
-        hook::capture(agent, payload, &hook::root())?;
-    }
+    let recorded = host_of(agent).is_some_and(|host| host.recorded);
+    let kept = if recorded { hook::capture(agent, payload, &hook::root())? } else { None };
     let payload: Value = serde_json::from_str(payload).context("the hook payload is not JSON")?;
     let event = payload["hook_event_name"].as_str().unwrap_or_default().to_lowercase();
     // Copilot does not name its events; only a start comes without a tool.
     let start = event == "sessionstart" || (event.is_empty() && payload.get("toolName").is_none());
-    let text = if start {
+    let helper = event == "subagentstart";
+    let text = if start || helper {
         let folder = payload["cwd"].as_str().or_else(|| payload["workspace_roots"][0].as_str()).unwrap_or(".");
-        at_start(&Repo::open(&hook::project(Path::new(folder))))?
+        at_start(agent, &Repo::open(&hook::project(Path::new(folder))), helper)?
     } else {
-        after(agent, &payload)?
+        after(agent, &payload, kept.as_deref())?
     };
     Ok(text.map(|text| reply(agent, &payload, &text)))
 }
 
-fn at_start(repo: &Repo) -> anyhow::Result<Option<String>> {
-    let mut start = recall(repo, |known| !known.start.is_empty())?.start;
+fn at_start(agent: &str, repo: &Repo, helper: bool) -> anyhow::Result<Option<String>> {
+    // The conversation has just looked for new signs; its subagents need not.
+    let known = recall(repo, |known| helper || !known.start.is_empty())?;
+    let mut parts = Vec::new();
+    let mut start = known.start;
     start.retain(|sign| sign.holds(repo));
-    Ok((!start.is_empty()).then(|| format!("Agents before you guessed these places wrong in this project. Where things are:\n{}", pave::list(&start).trim_end())))
+    // A rule that is gone today refuses nothing.
+    let rules: Vec<String> = if agent == closed::AGENT { closed::rules(repo).iter().map(closed::Rule::name).collect() } else { Vec::new() };
+    let closed: Vec<String> = known.closed.iter().filter(|closed| rules.contains(&closed.command)).take(MOST_CLOSED).map(|closed| closed::tell(&closed.command)).collect();
+    if helper {
+        start.truncate(MOST_FOR_HELPER - closed.len());
+    }
+    if !start.is_empty() {
+        parts.push(format!("Agents before you guessed these places wrong in this project. Where things are:\n{}", pave::list(&start).trim_end()));
+    }
+    if !closed.is_empty() {
+        parts.push(closed.join("\n"));
+    }
+    Ok((!parts.is_empty()).then(|| parts.join("\n\n")))
 }
 
-fn after(agent: &str, payload: &Value) -> anyhow::Result<Option<String>> {
+fn after(agent: &str, payload: &Value, kept: Option<&Path>) -> anyhow::Result<Option<String>> {
     let Some(session) = hook::moment(agent, payload) else { return Ok(None) };
-    let Some(cwd) = session.cwd.clone() else { return Ok(None) };
-    let repo = Repo::open(&hook::project(&cwd));
-    let mut misses = missed(&session, 0, &repo);
+    let mut lines = note(agent, payload, &session, kept)?;
+    lines.extend(answers(&session)?);
+    Ok((!lines.is_empty()).then(|| lines.join("\n")))
+}
+
+/// What is known about the wrong guesses and commands of one call.
+fn answers(session: &Session) -> anyhow::Result<Vec<String>> {
+    let mut lines = Vec::new();
+    let Some(cwd) = &session.cwd else { return Ok(lines) };
+    let repo = Repo::open(&hook::project(cwd));
+    let mut misses = missed(session, 0, &repo);
     misses.retain(|(kind, wanted)| *kind != Kind::Path || !repo.join(wanted).exists());
-    let slips = slipped(&session, 0, &repo);
+    let slips = slipped(session, 0, &repo);
     if misses.is_empty() && slips.is_empty() {
-        return Ok(None);
+        return Ok(lines);
     }
     let known = recall(&repo, |known| !known.signs.is_empty())?;
-    let mut lines = Vec::new();
-    let place = searched(&session, 0, &repo);
+    let place = searched(session, 0, &repo);
     for wanted in slips.iter().take(4) {
         let landing = known.signs.get(&key(&repo, Kind::Command, wanted));
         if let Some(landing) = landing.filter(|landing| stands(landing, &repo) && !works_again(wanted, Some(landing), &repo)) {
@@ -81,8 +110,8 @@ fn after(agent: &str, payload: &Value) -> anyhow::Result<Option<String>> {
     }
     for (kind, wanted) in misses.iter().take(4) {
         // Where git saw this very path go is surer than where sessions went.
-        let moved = known.moves.get(wanted).filter(|today| *kind == Kind::Path && repo.join(today).exists());
-        if let Some(today) = moved {
+        let moved = || known.moves.get(wanted).cloned().or_else(|| moved_inside(&repo, wanted)).filter(|today| repo.join(today).exists());
+        if let Some(today) = (*kind == Kind::Path).then(moved).flatten() {
             lines.push(format!("- `{wanted}` moved to `{today}`."));
             continue;
         }
@@ -91,9 +120,11 @@ fn after(agent: &str, payload: &Value) -> anyhow::Result<Option<String>> {
             let fates = fates(place, wanted);
             if !fates.is_empty() {
                 let within = place.strip_prefix(&*repo).unwrap_or(Path::new(""));
+                // Another repository in this folder may have it.
+                let code = if within.as_os_str().is_empty() { "the code".to_owned() } else { format!("`{}`", within.display()) };
                 lines.extend(fates.iter().map(|fate| match fate {
                     Fate::Renamed { old, now, file } => format!("- `{old}` is called `{now}` today, in `{}`.", within.join(file).display()),
-                    Fate::Removed { old, commit, day } => format!("- `{old}` is no longer in the code; commit `{commit}` took it out on {day}."),
+                    Fate::Removed { old, commit, day } => format!("- `{old}` is no longer in {code}; commit `{commit}` took it out on {day}."),
                 }));
                 continue;
             }
@@ -110,7 +141,15 @@ fn after(agent: &str, payload: &Value) -> anyhow::Result<Option<String>> {
             _ => {}
         }
     }
-    Ok((!lines.is_empty()).then(|| lines.join("\n")))
+    Ok(lines)
+}
+
+/// Where a path went that belongs to a repository inside this folder, as seen
+/// from the folder. A survey knows only the moves sessions had to do with.
+fn moved_inside(repo: &Repo, wanted: &str) -> Option<String> {
+    let owner = Some(repo.owner(wanted)).filter(|owner| !owner.is_empty())?;
+    let own = Path::new(wanted).strip_prefix(&owner).ok()?.to_str()?;
+    moved(&repo.join(&owner), own).map(|today| format!("{owner}/{today}"))
 }
 
 /// Files with the wanted name in another place or with another ending. More
@@ -127,7 +166,7 @@ fn namesakes(repo: &Repo, wanted: &str) -> Vec<String> {
     let names = files.filter_map(|entry| Some(entry.path().strip_prefix(&**repo).ok()?.to_string_lossy().into_owned()));
     let mut found: Vec<String> = names.filter(|path| owner.is_empty() || repo.owner(path) == owner).take(4).collect();
     found.sort();
-    if found.len() > 3 { Vec::new() } else { found }
+    if found.len() > 3 || !found.iter().all(|path| is_tellable(path)) { Vec::new() } else { found }
 }
 
 fn key(repo: &Repo, kind: Kind, wanted: &str) -> String {
@@ -150,6 +189,8 @@ struct Known {
     moves: BTreeMap<String, String>,
     /// The signs an agent reads as its session starts.
     start: Vec<Sign>,
+    /// The commands that a rule refused by then.
+    closed: Vec<Closed>,
 }
 
 fn keep(repo: &Repo, survey: &Survey) -> anyhow::Result<Known> {
@@ -164,9 +205,9 @@ fn keep(repo: &Repo, survey: &Survey) -> anyhow::Result<Known> {
     let file = store(repo);
     std::fs::create_dir_all(file.parent().context("the store has no folder")?)?;
     let draft = file.with_extension(std::process::id().to_string());
-    std::fs::write(&draft, json!({ "repo": **repo, "signs": signs, "moves": survey.moves, "start": start }).to_string())?;
+    std::fs::write(&draft, json!({ "repo": **repo, "signs": signs, "moves": survey.moves, "start": start, "closed": survey.closed }).to_string())?;
     std::fs::rename(&draft, &file)?;
-    Ok(Known { signs, moves: survey.moves.clone(), start })
+    Ok(Known { signs, moves: survey.moves.clone(), start, closed: survey.closed.clone() })
 }
 
 /// What the last survey found, or a new one when it is old. One without the
@@ -179,8 +220,9 @@ fn recall(repo: &Repo, answers: impl Fn(&Known) -> bool) -> anyhow::Result<Known
         // Two long paths may share an ending, so the store names its project.
         let map = |name: &str| -> Option<BTreeMap<String, String>> { serde_json::from_value(kept[name].clone()).ok() };
         let start = serde_json::from_value(kept["start"].clone()).ok();
-        if kept["repo"] == json!(**repo) && let (Some(signs), Some(moves), Some(start)) = (map("signs"), map("moves"), start) {
-            let known = Known { signs, moves, start };
+        let closed = serde_json::from_value(kept["closed"].clone()).ok();
+        if kept["repo"] == json!(**repo) && let (Some(signs), Some(moves), Some(start), Some(closed)) = (map("signs"), map("moves"), start, closed) {
+            let known = Known { signs, moves, start, closed };
             if age < EMPTY || answers(&known) {
                 return Ok(known);
             }

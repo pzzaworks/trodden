@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::miss::{looks_secret, tokens};
 
 /// Package managers that run the scripts of a `package.json`.
-const MANAGERS: &[&str] = &["npm", "pnpm", "yarn", "bun"];
+pub const MANAGERS: &[&str] = &["npm", "pnpm", "yarn", "bun"];
 /// Tools that run a named target from a file of their own.
 const TARGETS: &[&str] = &["make", "just", "task"];
 /// Tools whose first word says what they do.
@@ -64,18 +64,32 @@ pub struct Order {
     pub tool: String,
     /// Long flags without their values, `-- --flag` when behind a `--`.
     flags: BTreeSet<String>,
+    /// Flags of one letter as they were typed, alone or together: `-A`, `-vet`.
+    letters: BTreeSet<String>,
+    /// What it was about. Only compared with another order, never shown.
+    matter: BTreeSet<String>,
+    /// The programs that were to start it, such as `timeout`.
+    pub wrappers: Vec<String>,
+    /// It read another command's output. Then only its flags say something.
+    pub piped: bool,
+    /// Its complaints were thrown away, so silence does not mean it ran.
+    pub hushed: bool,
 }
 
 impl Order {
     /// Reads one simple command, or nothing when it is not safe to repeat.
     pub fn parse(words: &[String], folder: &str) -> Option<Self> {
+        let line = words.join(" ").replace("> ", ">");
+        let hushed = line.contains("2>/dev/null") || line.contains("&>/dev/null") || (line.contains(">/dev/null") && line.contains("2>&1"));
         if !folder.is_empty() && !folder.split('/').all(|part| safe(part) && !part.starts_with('.')) {
             return None;
         }
         let words = bare(words);
-        let words = unwrapped(&words);
-        let mut order = Self::read(words)?;
+        let own = unwrapped(&words);
+        let mut order = Self::read(own)?;
         order.folder = folder.to_owned();
+        order.hushed = hushed;
+        order.wrappers = words[..words.len() - own.len()].iter().filter(|word| WRAPPERS.contains(word)).map(|word| (*word).to_owned()).collect();
         order.words.iter().all(|word| safe(word) || SCOPES.contains(&word.as_str()) || matches!(word.as_str(), "-m" | "--test" | "--bin" | "--example" | "--bench")).then_some(order)
     }
 
@@ -96,6 +110,11 @@ impl Order {
             name: name.map(str::to_owned),
             tool: tool.rsplit('/').next().unwrap_or(tool).to_owned(),
             flags: flags(rest),
+            letters: letters(rest),
+            matter: matter(rest),
+            wrappers: Vec::new(),
+            piped: false,
+            hushed: false,
         };
         let launched = |prefix: &[&str], rest: &[&str]| {
             let mut inner = Self::read(rest)?;
@@ -188,6 +207,12 @@ impl Order {
         &self.words[0]
     }
 
+    /// Notes what a command before it in the pipe was about.
+    pub fn fed_by(&mut self, words: &[String]) {
+        self.piped = true;
+        self.matter.extend(matter(bare(words).get(1..).unwrap_or_default()));
+    }
+
     pub fn is_manager(&self) -> bool {
         MANAGERS.contains(&self.program())
     }
@@ -209,15 +234,23 @@ impl Order {
         format!("{} {flag}", self.display())
     }
 
-    /// The flag as it was used here, when it was.
-    pub fn flag(&self, name: &str) -> Option<&str> {
-        self.flags.iter().find(|flag| flag.trim_start_matches(['-', ' ']) == name).map(String::as_str)
+    /// The flag as it was used here, when it was. One letter may stand among others.
+    pub fn flag(&self, name: &str) -> Option<String> {
+        if name.len() == 1 {
+            return self.has_letter(name).then(|| format!("-{name}"));
+        }
+        self.flags.iter().find(|flag| flag.trim_start_matches(['-', ' ']) == name).cloned()
+    }
+
+    fn has_letter(&self, letter: &str) -> bool {
+        self.letters.iter().any(|flag| flag[1..].contains(letter))
     }
 
     /// Every name under which this order may have failed before.
     pub fn names(&self) -> Vec<String> {
-        let mut out = vec![self.display(), self.program().to_owned()];
+        let mut out = if self.piped { Vec::new() } else { vec![self.display(), self.program().to_owned()] };
         out.extend(self.flags.iter().map(|flag| self.with_flag(flag)));
+        out.extend(self.letters.iter().flat_map(|flag| flag[1..].chars()).map(|letter| self.with_flag(&format!("-{letter}"))));
         out
     }
 
@@ -226,10 +259,24 @@ impl Order {
         if self.display() != failed.display() || self.flags.contains(wrong) {
             return None;
         }
+        if let Some(letter) = wrong.strip_prefix('-').filter(|letter| letter.len() == 1) {
+            return self.instead_of_letter(failed, letter);
+        }
         let bare = |flag: &str| flag.trim_start_matches(['-', ' ']).to_owned();
         let (name, words) = (bare(wrong), tokens(wrong));
         let mut fits = self.flags.difference(&failed.flags).filter(|flag| bare(flag) == name || (!words.is_empty() && (tokens(flag).is_subset(&words) && !tokens(flag).is_empty() || words.is_subset(&tokens(flag)))));
         fits.next().filter(|_| fits.next().is_none()).map(String::as_str)
+    }
+
+    /// A letter has no words to compare, so both orders have to be about the
+    /// same thing, and one flag has to be all that is new.
+    fn instead_of_letter<'a>(&'a self, failed: &'a Self, wrong: &str) -> Option<&'a str> {
+        if self.has_letter(wrong) || self.matter.is_disjoint(&failed.matter) {
+            return None;
+        }
+        let new = self.letters.iter().filter(|flag| flag[1..].chars().any(|letter| !failed.has_letter(letter.encode_utf8(&mut [0; 4]))));
+        let mut new = new.chain(self.flags.difference(&failed.flags));
+        new.next().filter(|_| new.next().is_none()).map(String::as_str)
     }
 
     /// What the order is for: `test` and `unit` in `pnpm test:unit`.
@@ -341,7 +388,7 @@ pub fn works_again(wanted: &str, landing: Option<&str>, repo: &Path) -> bool {
     // With the same script on both sides it was the package manager, or the
     // flag, that was wrong. The script says nothing about those.
     let same = landing.and_then(Order::from_display).is_some_and(|landing| landing.name == order.name && landing.folder == order.folder);
-    !same && order.flags.is_empty() && order.stands(repo) == Some(true)
+    !same && order.flags.is_empty() && order.letters.is_empty() && order.stands(repo) == Some(true)
 }
 
 /// Looks for a target in the first of these files. A line that brings in
@@ -372,7 +419,7 @@ fn numbered(program: &str, base: &str) -> bool {
 }
 
 /// The words without redirections.
-fn bare(words: &[String]) -> Vec<&str> {
+pub fn bare(words: &[String]) -> Vec<&str> {
     let mut out = Vec::new();
     let mut skip = false;
     for word in words.iter().map(String::as_str) {
@@ -385,15 +432,23 @@ fn bare(words: &[String]) -> Vec<&str> {
     out
 }
 
+/// The words of a command behind whatever only starts it, without redirections.
+pub fn behind(words: &[String]) -> Vec<&str> {
+    unwrapped(&bare(words)).to_vec()
+}
+
+/// Programs that only start another one.
+const WRAPPERS: &[&str] = &["time", "command", "nohup", "env", "timeout", "gtimeout"];
+
 /// The command behind `CI=1 timeout 60 ...`. Assignments may hold secrets and
 /// go first of all.
-fn unwrapped<'a>(mut words: &'a [&'a str]) -> &'a [&'a str] {
+fn unwrapped<'a, 'b>(mut words: &'b [&'a str]) -> &'b [&'a str] {
     while let Some((first, rest)) = words.split_first() {
         let assigns = first.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
         words = match *first {
             _ if assigns => rest,
-            "time" | "command" | "nohup" | "env" => rest,
             "timeout" | "gtimeout" => rest.iter().position(|word| word.starts_with(|c: char| c.is_ascii_digit())).map_or(&[], |at| &rest[at + 1..]),
+            wrapper if WRAPPERS.contains(&wrapper) => rest,
             _ => break,
         };
     }
@@ -406,6 +461,21 @@ fn flags(words: &[&str]) -> BTreeSet<String> {
     let name = |word: &&str| word.split('=').next().filter(|flag| FLAG.is_match(flag)).map(str::to_owned);
     let own = words[..behind].iter().filter_map(name);
     own.chain(words[behind..].iter().filter_map(name).map(|flag| format!("-- {flag}"))).collect()
+}
+
+/// Flags of one letter, alone or a few together. A longer run, or one that
+/// repeats a letter, may be a value: `-uroot`.
+fn letters(words: &[&str]) -> BTreeSet<String> {
+    let flag = |word: &&&str| {
+        let run = word.strip_prefix('-').unwrap_or_default();
+        (1..=3).contains(&run.len()) && run.chars().enumerate().all(|(at, letter)| letter.is_ascii_alphabetic() && !run[..at].contains(letter))
+    };
+    words.iter().take_while(|word| **word != "--").filter(flag).map(|word| (*word).to_owned()).collect()
+}
+
+/// The files and values among the words of a command.
+fn matter(words: &[&str]) -> BTreeSet<String> {
+    words.iter().filter(|word| !word.starts_with('-') && word.contains(char::is_alphabetic)).map(|word| (*word).to_owned()).collect()
 }
 
 #[cfg(test)]

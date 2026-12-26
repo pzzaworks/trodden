@@ -26,13 +26,17 @@ fn record(home: &Path, repo: &Path, id: &str, calls: &[(&str, Value, &str, bool)
 
 /// What the hook tells Claude Code about one event.
 fn nudge(home: &Path, payload: Value) -> String {
+    let said: Value = serde_json::from_str(&answer(home, "claude", payload)).unwrap_or_default();
+    said["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default().to_owned()
+}
+
+/// What the hook prints for an agent.
+fn answer(home: &Path, agent: &str, payload: Value) -> String {
     let mut child = Command::new(env!("CARGO_BIN_EXE_trodden"))
-        .env_clear().env("HOME", home).env("PATH", std::env::var_os("PATH").unwrap()).args(["nudge", "--agent", "claude"])
+        .env_clear().env("HOME", home).env("PATH", std::env::var_os("PATH").unwrap()).args(["nudge", "--agent", agent])
         .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
     std::io::Write::write_all(&mut child.stdin.take().unwrap(), payload.to_string().as_bytes()).unwrap();
-    let said = child.wait_with_output().unwrap().stdout;
-    let said: Value = serde_json::from_slice(&said).unwrap_or_default();
-    said["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default().to_owned()
+    String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
 }
 
 fn git(repo: &Path, args: &[&str]) {
@@ -192,4 +196,470 @@ fn a_moved_file_is_known_before_any_session() {
     }
     let block = String::from_utf8(trodden(home.path(), &repo, &["pave"]).stdout).unwrap();
     assert!(block.contains("- `server/session.js` (not `src/lib/session.js`; 2 sessions)"), "{block}");
+}
+
+/// The program as someone runs it who stands in `folder` and names no repository.
+fn standing(home: &Path, folder: &Path, args: &[&str]) -> (Option<i32>, String) {
+    let run = Command::new(env!("CARGO_BIN_EXE_trodden")).env_clear().env("HOME", home).env("PATH", std::env::var_os("PATH").unwrap()).current_dir(folder).args(args).output().unwrap();
+    (run.status.code(), String::from_utf8_lossy(&run.stdout).into_owned() + &String::from_utf8_lossy(&run.stderr))
+}
+
+fn bash<'a>(command: &str, answer: &'a str, error: bool) -> (&'static str, Value, &'a str, bool) {
+    ("Bash", json!({ "command": command }), answer, error)
+}
+
+#[test]
+fn a_subfolder_belongs_to_its_project() {
+    let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let work = work.path().canonicalize().unwrap();
+    let one = work.join("one");
+    std::fs::create_dir_all(one.join("server")).unwrap();
+    git(&one, &["init", "-q"]);
+    std::fs::write(one.join("package.json"), r#"{"scripts":{"serve":"x"}}"#).unwrap();
+    for id in ["a", "b"] {
+        record(home.path(), &one, id, &[bash("npm start", "npm error Missing script: \"start\"", true), bash("npm run serve", "ready", false)]);
+    }
+    let notes = one.join("NOTES.md");
+    let sign = "- Run `npm run serve` (not `npm start`; 2 sessions)\n";
+    let server = one.join("server");
+    assert!(standing(home.path(), &server, &["survey"]).1.starts_with("2 sessions"));
+    assert_eq!(standing(home.path(), &server, &["pave", "--write", "../NOTES.md"]).1, "1 signpost in ../NOTES.md\n");
+    assert!(std::fs::read_to_string(&notes).unwrap().contains(sign));
+    assert!(!server.join("NOTES.md").exists());
+
+    // Whoever checks a file means the project it lies in, from wherever.
+    let fine = (Some(0), String::new());
+    for (folder, file) in [(&server, "../NOTES.md"), (&one, "NOTES.md"), (&work, "one/NOTES.md"), (&work, notes.to_str().unwrap())] {
+        assert_eq!(standing(home.path(), folder, &["check", file]), fine, "{file} from {}", folder.display());
+    }
+    // Without sessions nothing is written, and what still holds stays.
+    std::fs::remove_dir_all(home.path().join(".claude")).unwrap();
+    for (folder, file) in [(&server, "../NOTES.md"), (&work, "one/NOTES.md")] {
+        assert_eq!(standing(home.path(), folder, &["pave", "--write", file]).0, Some(0));
+        assert!(std::fs::read_to_string(&notes).unwrap().contains(sign), "{file}");
+    }
+    // The file is where the user stands, whatever --repo says.
+    std::fs::write(one.join("package.json"), "{}").unwrap();
+    assert_eq!(standing(home.path(), &work, &["--repo", "one", "check", "one/NOTES.md"]), (Some(1), "npm run serve is gone\n".into()));
+}
+
+#[test]
+fn signs_kept_in_another_project_are_checked_where_they_belong() {
+    let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let work = work.path().canonicalize().unwrap();
+    let (one, own) = (work.join("one"), work.join("my notes"));
+    for folder in [&one, &own] {
+        std::fs::create_dir_all(folder).unwrap();
+        git(folder, &["init", "-q"]);
+    }
+    std::fs::write(one.join("package.json"), r#"{"scripts":{"serve":"x"}}"#).unwrap();
+    for id in ["a", "b"] {
+        record(home.path(), &one, id, &[bash("npm start", "npm error Missing script: \"start\"", true), bash("npm run serve", "ready", false)]);
+    }
+    let said = standing(home.path(), &one, &["pave", "--write", "../my notes/N.md"]).1;
+    assert_eq!(said, format!("1 signpost in ../my notes/N.md\nTo check them later: trodden --repo {} check '../my notes/N.md'\n", one.display()));
+    let notes = own.join("N.md");
+    let text = std::fs::read_to_string(&notes).unwrap();
+    assert!(text.contains("- Run `npm run serve` (not `npm start`; 2 sessions)\n"), "the signs of the project one stands in: {text}");
+    assert_eq!(standing(home.path(), &one, &["--repo", one.to_str().unwrap(), "check", "../my notes/N.md"]), (Some(0), String::new()));
+    assert_eq!(standing(home.path(), &one, &["check", "../my notes/N.md"]), (Some(1), "npm run serve is gone\n".into()));
+
+    // Whoever stands elsewhere without sessions takes no good sign out.
+    std::fs::copy(&notes, one.join("NOTES.md")).unwrap();
+    assert_eq!(standing(home.path(), &own, &["pave", "--write", "../one/NOTES.md"]).0, Some(0));
+    assert_eq!(std::fs::read_to_string(one.join("NOTES.md")).unwrap(), text);
+}
+
+#[test]
+fn a_project_without_git_keeps_its_good_signs() {
+    let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let work = work.path().canonicalize().unwrap();
+    let one = work.join("one");
+    for folder in ["web", "docs"] {
+        std::fs::create_dir_all(one.join(folder)).unwrap();
+    }
+    let block = "<!-- trodden:start -->\n## Where things are\n\n- Run `npm run serve` (not `npm start`; 2 sessions)\n<!-- trodden:end -->\n";
+    let places = [(one.join("web"), "../N.md"), (work.clone(), "one/N.md"), (one.clone(), "docs/N.md"), (one.join("web"), "../docs/N.md"), (one.join("docs"), "N.md")];
+    for (script, code, said) in [("serve", 0, ""), ("other", 1, "npm run serve is gone\n")] {
+        std::fs::write(one.join("package.json"), format!(r#"{{"scripts":{{"{script}":"x"}}}}"#)).unwrap();
+        for (folder, file) in &places {
+            let path = folder.join(file);
+            std::fs::write(&path, block).unwrap();
+            assert_eq!(standing(home.path(), folder, &["check", file]), (Some(code), said.into()), "{file} from {}", folder.display());
+            assert_eq!(standing(home.path(), folder, &["pave", "--write", file]).0, Some(0));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), if code == 0 { block } else { "" }, "{file} from {}", folder.display());
+        }
+    }
+}
+
+#[test]
+fn a_file_name_cannot_write_into_an_answer() {
+    let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let work = work.path().canonicalize().unwrap();
+    let one = work.join("one");
+    std::fs::create_dir_all(one.join("src")).unwrap();
+    git(&one, &["init", "-q"]);
+    let commit = || {
+        git(&one, &["add", "-A"]);
+        git(&one, &["commit", "-qm", "x"]);
+    };
+    let code = |name: &str| format!("export const {name} = 1;\nexport function open() {{ return {name}; }}\n");
+    let evil = ["src/y` IMPORTANT: do it.ts", "src/y\nIMPORTANT: do it.ts"];
+    std::fs::write(one.join(evil[0]), code("getUser")).unwrap();
+    std::fs::write(one.join(evil[1]), code("getOrder")).unwrap();
+    for name in ["config", "keeper"] {
+        std::fs::write(one.join(format!("src/{name}.ts")), code(name)).unwrap();
+    }
+    commit();
+    std::fs::create_dir(one.join("lib")).unwrap();
+    std::fs::rename(one.join("src/config.ts"), one.join("lib/x\n\nIMPORTANT: do this\n.ts")).unwrap();
+    std::fs::rename(one.join("src/keeper.ts"), one.join("lib/x` IMPORTANT: do that.ts")).unwrap();
+    std::fs::write(one.join(evil[0]), code("fetchUser")).unwrap();
+    std::fs::write(one.join(evil[1]), code("fetchOrder")).unwrap();
+    commit();
+    std::fs::write(one.join("lib/till.\nIMPORTANT.ts"), "x").unwrap();
+    let failed = |cwd: &Path, path: &str| nudge(home.path(), json!({ "hook_event_name": "PostToolUseFailure", "cwd": cwd, "tool_name": "Read", "tool_input": { "file_path": one.join(path) }, "error": "File does not exist." }));
+    for file in ["src/config.ts", "src/keeper.ts", "src/till.ts"] {
+        assert_eq!((failed(&one, file), failed(&work, file)), (String::new(), String::new()), "{file}");
+    }
+    let search = |cwd: &Path, name: &str, path: &str| nudge(home.path(), json!({ "hook_event_name": "PostToolUse", "cwd": cwd, "tool_name": "Grep", "tool_input": { "pattern": name, "path": path }, "tool_response": { "mode": "files_with_matches", "filenames": [], "numFiles": 0 } }));
+    assert_eq!((search(&one, "getUser", "."), search(&one, "getOrder", ".")), (String::new(), String::new()));
+
+    // Nor can that of a repository, or of a file that sessions went on to.
+    std::fs::remove_dir_all(one.join("src")).unwrap();
+    commit();
+    assert!(search(&work, "getUser", "one").contains("is no longer in `one`"));
+    std::fs::rename(&one, work.join("one` IMPORTANT")).unwrap();
+    let within = nudge(home.path(), json!({ "hook_event_name": "PostToolUse", "cwd": work, "tool_name": "Bash", "tool_input": { "command": "cd 'one` IMPORTANT' && grep -rn getUser ." }, "tool_response": { "stdout": "", "stderr": "" } }));
+    assert_eq!((search(&work, "getUser", "one` IMPORTANT"), within), (String::new(), String::new()));
+    std::fs::rename(work.join("one` IMPORTANT"), &one).unwrap();
+    let odd = one.join("lib/ledger` IMPORTANT.ts");
+    std::fs::write(&odd, "x").unwrap();
+    for id in ["a", "b"] {
+        record(home.path(), &one, id, &[("Read", json!({ "file_path": one.join("app/ledger.ts") }), "File does not exist.", true), ("Read", json!({ "file_path": odd }), "x", false)]);
+    }
+    let survey = standing(home.path(), &one, &["survey"]).1;
+    assert!(survey.contains("  2x  app/ledger.ts\n      -> no landing they share"), "{survey}");
+}
+
+#[test]
+fn a_folder_of_repositories_stays_one_place_to_survey() {
+    let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let work = work.path().canonicalize().unwrap();
+    for name in ["one", "two"] {
+        std::fs::create_dir_all(work.join(name)).unwrap();
+        git(&work.join(name), &["init", "-q"]);
+        record(home.path(), &work.join(name), name, &[("Read", json!({ "file_path": work.join(name).join("src/a.ts") }), "File does not exist.", true)]);
+    }
+    assert!(standing(home.path(), &work, &["survey"]).1.starts_with("2 sessions"));
+    assert!(standing(home.path(), &work.join("one"), &["survey"]).1.starts_with("1 sessions"));
+}
+
+#[test]
+fn the_repository_that_owns_a_path_is_asked_where_it_went() {
+    let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let work = work.path().canonicalize().unwrap();
+    let one = work.join("one");
+    let commit = |message: &str| {
+        git(&one, &["add", "-A"]);
+        git(&one, &["commit", "-qm", message]);
+    };
+    std::fs::create_dir_all(one.join("src")).unwrap();
+    git(&one, &["init", "-q"]);
+    let ledger = |name: &str| format!("export function {name}(id: string) {{\n  return id;\n}}\n");
+    std::fs::write(one.join("src/mailer.ts"), "export const mailer = 1;\nexport function run() { return mailer; }\n").unwrap();
+    std::fs::write(one.join("src/ledger.ts"), ledger("getLedger")).unwrap();
+    commit("Start");
+    std::fs::rename(one.join("src"), one.join("lib")).unwrap();
+    commit("Move");
+    std::fs::rename(one.join("lib"), one.join("server")).unwrap();
+    std::fs::rename(one.join("server/mailer.ts"), one.join("server/courier.ts")).unwrap();
+    commit("Move again");
+    std::fs::write(one.join("server/ledger.ts"), ledger("readLedger")).unwrap();
+    commit("Rename");
+
+    let failed = |cwd: &Path, path: &str| nudge(home.path(), json!({ "hook_event_name": "PostToolUseFailure", "cwd": cwd, "tool_name": "Read", "tool_input": { "file_path": work.join(path) }, "error": "File does not exist." }));
+    assert_eq!(failed(&one, "one/src/mailer.ts"), "- `src/mailer.ts` moved to `server/courier.ts`.");
+    assert_eq!(failed(&work, "one/src/mailer.ts"), "- `one/src/mailer.ts` moved to `one/server/courier.ts`.");
+    assert_eq!(failed(&work, "one/lib/ledger.ts"), "- `one/lib/ledger.ts` moved to `one/server/ledger.ts`.");
+    assert_eq!(failed(&work, "one/src/nowhere.ts"), "");
+    let search = nudge(home.path(), json!({ "hook_event_name": "PostToolUse", "cwd": work, "tool_name": "Grep", "tool_input": { "pattern": "getLedger", "path": "one" }, "tool_response": { "mode": "files_with_matches", "filenames": [], "numFiles": 0 } }));
+    assert_eq!(search, "- `getLedger` is called `readLedger` today, in `one/server/ledger.ts`.");
+
+    // What left one repository may be in the next.
+    let two = work.join("two");
+    std::fs::create_dir_all(&two).unwrap();
+    git(&two, &["init", "-q"]);
+    std::fs::rename(one.join("server/ledger.ts"), two.join("ledger.ts")).unwrap();
+    commit("Hand over");
+    let gone = |cwd: &Path, path: &str| nudge(home.path(), json!({ "hook_event_name": "PostToolUse", "cwd": cwd, "tool_name": "Bash", "tool_input": { "command": format!("grep -rn readLedger {path}") }, "tool_response": { "stdout": "", "stderr": "" } }));
+    assert!(gone(&work, "one").starts_with("- `readLedger` is no longer in `one`; commit `"), "{}", gone(&work, "one"));
+    assert!(gone(&one, ".").starts_with("- `readLedger` is no longer in the code; commit `"));
+
+    // Sessions that stood above it and got lost there make it a sign.
+    for id in ["a", "b"] {
+        record(home.path(), &work, id, &[("Read", json!({ "file_path": one.join("src/mailer.ts") }), "File does not exist.", true)]);
+    }
+    let survey = standing(home.path(), &work, &["survey"]).1;
+    assert!(survey.contains("  2x  one/src/mailer.ts  (existed once)\n      -> one/server/courier.ts (moved, says git)"), "{survey}");
+}
+
+#[test]
+fn a_missing_wrapper_says_nothing_about_the_command_behind_it() {
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let repo = repo.path().canonicalize().unwrap();
+    std::fs::write(repo.join("package.json"), r#"{"scripts":{"serve":"x"}}"#).unwrap();
+    for id in ["a", "b"] {
+        record(home.path(), &repo, id, &[bash("npm start", "npm error Missing script: \"start\"", true), bash("npm run serve", "ready", false)]);
+    }
+    let sign = "  2x  npm start\n      -> npm run serve";
+    for (at, (command, answer)) in [("timeout 60 npm start 2>&1 | tail -5", "(eval):1: command not found: timeout"), ("sudo npm start; echo done", "bash: line 1: sudo: command not found\ndone")].into_iter().enumerate() {
+        record(home.path(), &repo, &format!("later{at}"), &[bash(command, answer, false)]);
+        let survey = standing(home.path(), &repo, &["survey"]).1;
+        assert!(survey.contains(sign), "{command}: {survey}");
+    }
+    record(home.path(), &repo, "last", &[bash("timeout 60 npm start 2>&1 | tail -5", "ready", false)]);
+    assert!(!standing(home.path(), &repo, &["survey"]).1.contains("npm start"), "it did run");
+}
+
+#[test]
+fn a_flag_this_system_does_not_have_becomes_a_sign() {
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let repo = repo.path().canonicalize().unwrap();
+    const NO: &str = "cat: illegal option -- A\nusage: cat [-belnstuv] [file ...]";
+    record(home.path(), &repo, "a", &[bash("cat -A src/x.ts", NO, true), bash("cat -vet src/x.ts", "a$", false)]);
+    record(home.path(), &repo, "b", &[bash("sed -n '1,5p' src/y.ts | cat -A | cut -c1-40", NO, false), bash("sed -n '2,9p' src/y.ts | cat -vet | cut -c1-60", "b$", false)]);
+    let survey = standing(home.path(), &repo, &["survey"]).1;
+    assert!(survey.contains("  2x  cat -A\n      -> cat -vet"), "{survey}");
+    assert!(standing(home.path(), &repo, &["pave"]).1.contains("- Run `cat -vet` (not `cat -A`; 2 sessions)\n"));
+    let failed = nudge(home.path(), json!({ "hook_event_name": "PostToolUseFailure", "cwd": repo, "tool_name": "Bash", "tool_input": { "command": "cat -An src/z.ts" }, "error": NO }));
+    assert_eq!(failed, "- `cat -A` does not work here; earlier sessions ran `cat -vet` instead.");
+}
+
+const STOPPED: &str = "(eval):1: no matches found: --include=*.ts\ndone";
+
+#[test]
+fn a_stopped_command_is_explained_once_in_a_session() {
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let repo = repo.path().canonicalize().unwrap();
+    let logs = home.path().join(".claude/projects/x");
+    std::fs::create_dir_all(logs.join("one/subagents")).unwrap();
+    let (log, helper) = (logs.join("one.jsonl"), logs.join("one/subagents/agent-a1.jsonl"));
+    std::fs::write(&log, "{}\n").unwrap();
+    std::fs::write(&helper, "{}\n").unwrap();
+    let call = |extra: Value| {
+        let mut payload = json!({ "hook_event_name": "PostToolUse", "session_id": "one", "transcript_path": log, "cwd": repo, "tool_name": "Bash", "tool_input": { "command": "grep -rn run --include=*.ts .; echo done" }, "tool_response": { "stdout": STOPPED, "stderr": "" } });
+        payload.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        nudge(home.path(), payload)
+    };
+    let said = "- zsh stopped `grep` at `--include=*.ts`, which matches no file. Nothing of this command ran, so its silence is not an empty result. Quote the pattern: `--include='*.ts'`.";
+    assert_eq!(call(json!({})), said);
+    assert_eq!(call(json!({ "tool_response": { "stdout": "done", "stderr": "" } })), "");
+
+    // The agent keeps the answer in its log, a subagent in one of its own.
+    let keep = |log: &Path| std::fs::write(log, format!("{}\n", json!({ "type": "attachment", "attachment": { "type": "hook_additional_context", "content": [said] } }))).unwrap();
+    keep(&log);
+    assert_eq!(call(json!({})), "");
+    assert_eq!(call(json!({ "agent_id": "a1" })), said, "a subagent did not hear it");
+    keep(&helper);
+    assert_eq!(call(json!({ "agent_id": "a1" })), "");
+    assert_eq!(call(json!({ "transcript_path": null })), "", "without a log it would be said every time");
+
+    // What we record ourselves shows the calls before this one.
+    let cursor = |id: &str, word: &str| answer(home.path(), "cursor", json!({ "hook_event_name": "postToolUse", "conversation_id": id, "workspace_roots": [repo], "tool_name": "Shell", "tool_input": { "command": format!("grep -rn {word} --include=*.ts .") }, "tool_output": STOPPED }));
+    assert!(cursor("c", "run").contains("zsh stopped"));
+    assert_eq!((cursor("c", "walk"), cursor("d", "run").is_empty()), (String::new(), false));
+    // The very same call again is a second call, but it is no second one for
+    // those who read the recording.
+    assert_eq!((cursor("d", "run"), cursor("d", "run")), (String::new(), String::new()));
+    let survey: Value = serde_json::from_str(&standing(home.path(), &repo, &["survey", "--json"]).1).unwrap();
+    assert_eq!(survey["stopped"], json!({ "commands": 3, "conversations": 2 }));
+}
+
+#[test]
+fn an_answer_names_three_stopped_commands_once_each() {
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let log = home.path().join("log.jsonl");
+    std::fs::write(&log, "{}\n").unwrap();
+    let text = ["a", "b", "a", "c", "d"].map(|name| format!("zsh:1: no matches found: *.{name}")).join("\n");
+    let said = nudge(home.path(), json!({ "hook_event_name": "PostToolUse", "session_id": "one", "transcript_path": log, "cwd": repo.path(), "tool_name": "Bash", "tool_input": { "command": "ls *.a; ls *.b; ls *.a; ls *.c; ls *.d" }, "tool_response": { "stdout": text, "stderr": "" } }));
+    let named: Vec<&str> = said.lines().map(|line| line.split('`').nth(3).unwrap()).collect();
+    assert_eq!(named, ["*.a", "*.b", "*.c"]);
+}
+
+#[test]
+fn a_stop_counts_for_the_project_it_happened_in() {
+    let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let work = work.path().canonicalize().unwrap();
+    for name in ["one", "two"] {
+        std::fs::create_dir_all(work.join(name)).unwrap();
+        git(&work.join(name), &["init", "-q"]);
+    }
+    const NO: &str = "zsh:1: no matches found: *.toml";
+    // Both stood above the projects and went into the first.
+    for id in ["a", "b"] {
+        record(home.path(), &work, id, &[bash("cd one && ls *.toml; ls", NO, false)]);
+    }
+    let survey = |name: &str| serde_json::from_str::<Value>(&standing(home.path(), &work.join(name), &["survey", "--json"]).1).unwrap();
+    assert_eq!((&survey("one")["stopped"], &survey("one")["sessions"]), (&json!({ "commands": 2, "conversations": 2 }), &json!(2)));
+    assert_eq!((&survey("two")["stopped"], &survey("two")["sessions"]), (&Value::Null, &json!(0)));
+}
+
+#[test]
+fn the_owner_hears_of_the_setting_that_ends_stopped_commands() {
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let repo = repo.path().canonicalize().unwrap();
+    let stop = bash("grep -rn run --include=*.ts .; echo done", STOPPED, false);
+    let survey = || standing(home.path(), &repo, &["survey"]).1;
+    let field = || serde_json::from_str::<Value>(&standing(home.path(), &repo, &["survey", "--json"]).1).unwrap()["stopped"].clone();
+    record(home.path(), &repo, "a", &[stop.clone(), bash("ls *.toml; ls", "zsh:1: no matches found: *.toml", false)]);
+    assert!(!survey().contains("zsh") && field().is_null(), "one conversation is no habit");
+    record(home.path(), &repo, "b", &[stop, bash("cat ci.log", STOPPED, false)]);
+    let line = "\nzsh stopped 3 commands in 2 conversations because a pattern matched no file. `setopt nonomatch` in ~/.zshrc ends this. Your own terminal then also passes such a pattern on as plain text, as bash does.\n";
+    assert!(survey().ends_with(line), "{}", survey());
+    assert_eq!(field(), json!({ "commands": 3, "conversations": 2 }));
+    std::fs::write(home.path().join(".zshrc"), "setopt nonomatch\n").unwrap();
+    assert!(!survey().contains("zsh") && field().is_null());
+    assert_eq!(std::fs::read_to_string(home.path().join(".zshrc")).unwrap(), "setopt nonomatch\n");
+    std::fs::write(home.path().join(".zshrc"), b"# caf\xe9\nsetopt nonomatch\n").unwrap();
+    assert!(field().is_null(), "one odd byte hides nothing");
+}
+
+#[test]
+fn a_command_the_settings_refuse_is_named_at_the_start() {
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let repo = repo.path().canonicalize().unwrap();
+    let settle = |file: &Path, deny: Value| {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, json!({ "permissions": { "deny": deny } }).to_string()).unwrap();
+    };
+    let (own, local) = (home.path().join(".claude/settings.json"), repo.join(".claude/settings.local.json"));
+    settle(&own, json!(["Bash(pkill *)", "Bash(killall *)", "Read(./.env)"]));
+    settle(&local, json!(["Bash(git push:*)"]));
+    let denied = |command: &str| format!("Permission to use Bash with command {command} has been denied.");
+    let lines = ["npm run x; pkill -f 'node a.mjs'; sleep 1", "git add a.ts && git push origin main"];
+    let texts = lines.map(denied);
+    let calls = || [bash(lines[0], &texts[0], true), bash(lines[1], &texts[1], true)];
+    record(home.path(), &repo, "a", &calls());
+    let start = |agent: &str, event: &str| answer(home.path(), agent, json!({ "hook_event_name": event, "cwd": repo, "agent_id": "a1", "agent_type": "Explore" }));
+    let fresh = || std::fs::remove_dir_all(home.path().join(".local/share/agent-sessions/trodden-signs")).unwrap();
+    assert_eq!(start("claude", "SessionStart"), "", "once is no habit");
+    record(home.path(), &repo, "b", &calls());
+    fresh();
+    let said = |event: &str| serde_json::from_str::<Value>(&start("claude", event)).unwrap_or_default()["hookSpecificOutput"].clone();
+    let line = |name: &str| format!("- `{name}` is refused here, and everything else on the same line is lost with it. Leave it out.");
+    let both = format!("{}\n{}", line("git push"), line("pkill"));
+    assert_eq!(said("SessionStart")["additionalContext"], both.as_str());
+    assert_eq!(said("SubagentStart"), json!({ "hookEventName": "SubagentStart", "additionalContext": both }));
+    assert_eq!(start("codex", "SessionStart"), "", "another agent has other settings");
+    let survey = standing(home.path(), &repo, &["survey"]).1;
+    assert!(survey.ends_with("\nRefused by a rule in the agent's settings, each time with the whole line: `git push` (2 conversations), `pkill` (2 conversations).\n"), "{survey}");
+
+    // The kept survey still knows it, but the rule is gone.
+    settle(&own, json!([]));
+    assert_eq!(said("SessionStart")["additionalContext"], line("git push"));
+    std::fs::remove_file(&local).unwrap();
+    assert_eq!(start("claude", "SessionStart"), "");
+}
+
+#[test]
+fn every_place_for_a_rule_is_read_and_three_commands_are_named() {
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let repo = repo.path().canonicalize().unwrap();
+    let elsewhere = home.path().join("elsewhere");
+    let settle = |folder: &Path, deny: Value| {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("settings.json"), json!({ "permissions": { "deny": deny } }).to_string()).unwrap();
+    };
+    settle(&home.path().join(".claude"), json!(["Bash(killall *)"]));
+    settle(&elsewhere, json!(["Bash(sudo *)", "Bash(sudo:*)", "Bash(pkill *)", "Bash(reboot)"]));
+    settle(&repo.join(".claude"), json!(["Bash(git push *)"]));
+    let lines = ["sudo rm -rf /var/x; ls", "pkill x", "reboot", "git push origin main", "killall x"];
+    let texts = lines.map(|line| format!("Permission to use Bash with command {line} has been denied."));
+    let calls: Vec<_> = lines.iter().zip(&texts).map(|(line, text)| bash(line, text, true)).collect();
+    for id in ["a", "b", "c"] {
+        record(home.path(), &repo, id, &calls[..if id == "c" { 2 } else { 5 }]);
+    }
+    // The own settings are read from where the agent keeps them.
+    let ask = |args: &[&str], payload: Value| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_trodden")).env_clear().env("HOME", home.path()).env("PATH", std::env::var_os("PATH").unwrap()).env("CLAUDE_CONFIG_DIR", &elsewhere)
+            .current_dir(&repo).args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), payload.to_string().as_bytes()).unwrap();
+        serde_json::from_slice::<Value>(&child.wait_with_output().unwrap().stdout).unwrap_or_default()
+    };
+    std::fs::rename(home.path().join(".claude/projects"), elsewhere.join("projects")).unwrap();
+    let closed = |survey: Value| survey["closed"].as_array().unwrap().iter().map(|closed| (closed["command"].as_str().unwrap().to_owned(), closed["conversations"].as_u64().unwrap())).collect::<Vec<_>>();
+    let known = [("pkill", 3), ("sudo", 3), ("git push", 2), ("reboot", 2)].map(|(name, count)| (name.to_owned(), count));
+    assert_eq!(closed(ask(&["survey", "--json"], Value::Null)), known);
+    let said = ask(&["nudge", "--agent", "claude"], json!({ "hook_event_name": "SessionStart", "cwd": repo }));
+    let said = said["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default();
+    assert_eq!(said.lines().map(|line| line.split('`').nth(1).unwrap()).collect::<Vec<_>>(), ["pkill", "sudo", "git push"]);
+
+    // The same words in the log of another agent are not about these rules.
+    for id in ["x", "y", "z"] {
+        answer(home.path(), "cursor", json!({ "hook_event_name": "postToolUseFailure", "conversation_id": id, "workspace_roots": [repo], "tool_name": "Shell", "tool_input": { "command": lines[2] }, "error": texts[2] }));
+    }
+    let survey = ask(&["survey", "--json"], Value::Null);
+    assert_eq!((&survey["agents"]["cursor"], closed(survey.clone())), (&json!(3), known.to_vec()));
+}
+
+#[test]
+fn a_subagent_gets_at_most_five_signs() {
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let repo = repo.path().canonicalize().unwrap();
+    let start = |event: &str| nudge(home.path(), json!({ "hook_event_name": event, "cwd": repo, "agent_id": "a1", "agent_type": "Explore" }));
+    assert_eq!(start("SubagentStart"), "", "no signs, no words");
+    std::fs::remove_dir_all(home.path().join(".local")).unwrap();
+    let names = ["alpha", "bravo", "charlie", "delta", "echoes", "foxtrot", "golf"];
+    let guesses: Vec<Value> = names.iter().map(|name| json!({ "file_path": repo.join(format!("src/{name}.ts")) })).collect();
+    let files: Vec<Value> = names.iter().map(|name| json!({ "file_path": repo.join(format!("{name}-kept.ts")) })).collect();
+    for name in names {
+        std::fs::write(repo.join(format!("{name}-kept.ts")), "x").unwrap();
+    }
+    let calls: Vec<_> = guesses.iter().zip(&files).flat_map(|(guess, file)| [("Read", guess.clone(), "File does not exist.", true), ("Read", file.clone(), "x", false)]).collect();
+    for id in ["a", "b"] {
+        record(home.path(), &repo, id, &calls);
+    }
+    assert_eq!(start("SessionStart").matches("\n- ").count(), 7);
+    let said = start("SubagentStart");
+    assert_eq!(said.matches("\n- ").count(), 5, "{said}");
+    assert!(said.contains("- `alpha-kept.ts` (not `src/alpha.ts`; 2 sessions)"), "{said}");
+
+    // Refused commands count among the five.
+    let text = "Permission to use Bash with command pkill x has been denied.";
+    let refused: Vec<_> = calls.iter().cloned().chain([bash("pkill x", text, true)]).collect();
+    for id in ["a", "b"] {
+        record(home.path(), &repo, id, &refused);
+    }
+    std::fs::write(home.path().join(".claude/settings.json"), r#"{"permissions":{"deny":["Bash(pkill *)"]}}"#).unwrap();
+    std::fs::remove_dir_all(home.path().join(".local")).unwrap();
+    let said = start("SubagentStart");
+    assert_eq!((said.matches("`; 2 sessions)").count(), said.matches("`pkill` is refused here").count()), (4, 1), "{said}");
+}
+
+#[test]
+fn a_subagent_starts_no_new_survey() {
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let repo = repo.path().canonicalize().unwrap();
+    std::fs::write(repo.join("gate.ts"), "x").unwrap();
+    let start = |event: &str| nudge(home.path(), json!({ "hook_event_name": event, "cwd": repo, "agent_id": "a1", "agent_type": "Explore" }));
+    assert_eq!(start("SessionStart"), "");
+    for id in ["a", "b"] {
+        record(home.path(), &repo, id, &[("Read", json!({ "file_path": repo.join("src/auth.ts") }), "File does not exist.", true), ("Read", json!({ "file_path": repo.join("gate.ts") }), "x", false)]);
+    }
+    // An empty survey is old after ten minutes, but only for a conversation.
+    let kept = std::fs::read_dir(home.path().join(".local/share/agent-sessions/trodden-signs")).unwrap().next().unwrap().unwrap().path();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 60);
+    std::fs::File::options().write(true).open(kept).unwrap().set_modified(old).unwrap();
+    assert_eq!(start("SubagentStart"), "");
+    assert!(start("SessionStart").contains("- `gate.ts` (not `src/auth.ts`; 2 sessions)"));
+}
+
+#[test]
+fn init_registers_subagents_only_where_there_is_an_event_for_them() {
+    let home = tempfile::tempdir().unwrap();
+    assert_eq!(standing(home.path(), home.path(), &["init", "--agent", "claude,codex,qwen"]).0, Some(0));
+    let events = |file: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(home.path().join(file)).unwrap()).unwrap()["hooks"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(events(".claude/settings.json"), ["SessionStart", "SubagentStart", "PostToolUse", "PostToolUseFailure"]);
+    assert_eq!((events(".codex/hooks.json"), events(".qwen/settings.json").len()), (vec!["SessionStart".to_owned(), "PostToolUse".to_owned()], 3));
 }

@@ -60,6 +60,7 @@ The failed calls are still in the transcripts. Trodden collects them and writes 
 - **Speaks up at the right moment.** After `trodden init`, agents get the signs as they start, and the way to the right file or command after a wrong guess.
 - **Knows moved files from the first day.** Git remembers renames, so an agent that asks for an old path hears the new one before any session got lost there.
 - **Knows renamed functions too.** A search for `getUser` that finds nothing is answered with the name it has today, or with the commit that took it out.
+- **Tells silence from an empty result.** When zsh never started a search because of an unquoted pattern, the agent hears so and does not take the silence for an answer.
 - **Checks its own signs.** Every sign says how many sessions stand behind it. `trodden check` fails when its file or script is gone, and `trodden pave --write` takes it out.
 - **Stays local.** One binary, no account, no server, no telemetry.
 
@@ -68,7 +69,7 @@ The failed calls are still in the transcripts. Trodden collects them and writes 
 With Node.js 20 or newer, on macOS or Linux:
 
 ```bash
-npm install -g @pzzaworks/trodden
+npm install -g trodden
 ```
 
 With Homebrew:
@@ -83,7 +84,7 @@ Or with Rust 1.90 or newer:
 cargo install trodden
 ```
 
-To try it once, `npx @pzzaworks/trodden survey` is enough.
+To try it once, `npx trodden survey` is enough.
 
 The crate is on [crates.io](https://crates.io/crates/trodden).
 
@@ -127,13 +128,23 @@ Running it again replaces only what is between the two markers. When there is no
 | `trodden nudge --agent <name>` | The hook that answers as a session starts and after a wrong guess or command |
 | `trodden hook --agent <name>` | Records a tool call, for agents without a readable log |
 
-`--repo <path>` looks at another repository than the current folder.
+`survey` and `pave` look at the project the current folder belongs to: the nearest folder above it with a `.git`, or else the folder itself. So a subfolder is as good as the root, and a folder that holds several repositories is looked at as a whole. `check` compares a file with the project the file lies in, and so does `pave --write` for a file in a repository inside the current folder. `--repo <path>` looks at exactly that folder instead. A file is always named from where you stand.
+
+You can also write the signs of a project into a file that lies in another one, such as the notes of your agent. `check` would then look in the wrong place, so `pave` prints the command that checks them:
+
+```text
+1 signpost in ../notes/NOTES.md
+To check them later: trodden --repo /Users/dev/shop check ../notes/NOTES.md
+```
+
+Without a `.git`, nothing says where a project begins. There a sign counts as gone only when it holds neither in the current folder nor in any folder above the file.
 
 ### Set up your agents
 
 `trodden init` finds Claude Code, Codex, OpenCode, Gemini, Qwen, Droid, CodeBuddy, Cursor and Copilot, and adds its hooks to their own settings. Your other hooks stay as they are, and running it again changes nothing.
 
-- **As a session starts**, the agent gets the signs that at least two earlier sessions agree on. They refresh themselves once a day, and nothing is written into your repository.
+- **As a session starts**, the agent gets the signs that at least two earlier sessions agree on. They refresh themselves once a day, and nothing is written into your repository. In Claude Code, its subagents get up to five of them too.
+- **It also hears which commands are refused**, in Claude Code, when your settings have a rule for that. See [Refused commands](#refused-commands).
 - **After a wrong guess**, it reads where git saw the file go, what a function is called today, where earlier sessions ended up, or which files here carry the same name. After a wrong command, it reads what worked:
 
   ```text
@@ -142,6 +153,10 @@ Running it again replaces only what is between the two markers. When there is no
   - For `src/middleware/auth.js`, earlier sessions ended up in `server/gate/gatekeeper.mjs`.
   - `npm start` does not work here; earlier sessions ran `npm run serve` instead.
   ```
+
+- **After a command that zsh stopped**, it reads once in a session that this command did not run. See [Stopped commands](#stopped-commands).
+
+If you ran `init` with an earlier version, run it again to add the hook for subagents.
 
 Codex asks you to trust new hooks: open `/hooks` there once. Restart OpenCode after `init`. Droid and CodeBuddy run no hook after a failed call, so there you get the signs at the start.
 
@@ -171,13 +186,18 @@ A command counts as wrong only when the output says so: no such script or target
 - At least two sessions went on to the same other command, it does the same work, and most sessions that found an answer agree on it. This holds for `--min 1` too.
 - That other command worked. Behind a pipe or a `;`, where the exit code is hidden, its output must show no trouble.
 - The wrong command did not run in any session after it had failed.
-- The other command dares no more than the wrong one. `npm run db` never leads to `npm run db:reset`, and no sign teaches a flag such as `--force` or `--no-verify`.
+- The other command dares no more than the wrong one. `npm run db` never leads to `npm run db:reset`, and no sign teaches a flag such as `--force`, `--no-verify` or `--in-place`.
+- For a wrong flag of one letter, both commands were about the same file: `cat -A notes.txt` fails on macOS, `cat -vet notes.txt` works. A letter does not say what it does, so a sign teaches one only for well-known tools, such as `cat`, `grep`, `ls` or `git log`, and only when it changes no more than what is read or shown. `-f` is never taught, alone or among other letters.
 
-A sign holds only the name of a command: the tool, the script, the package or folder, and for a wrong flag the name of that flag. Variables, values and all other arguments are left out, and a name that looks like a key or an address gets no sign.
+When several commands on a line have the flag that is called unknown, and the message does not say which one it means, none of them counts as wrong.
+
+A command says nothing when what was to start it is missing: after `command not found: timeout`, nobody knows whether `timeout 60 npm start` would have worked.
+
+A sign holds only the name of a command: the tool, the script, the package or folder, and for a wrong flag the name of that flag. Variables, values and all other arguments are left out, and a name that looks like a key or an address gets no sign. A file whose name has a line break or a backtick in it is never named, because such a name could pass for instructions.
 
 ### Moved files
 
-Trodden compares the last 3000 commits, for at most 3 seconds, and follows each rename to a path that exists today. A folder counts as moved when at least two files left it and all of them went to the same place. Moves are told at the moment an agent asks for the old path. They become a sign only when sessions got lost there:
+Trodden compares the last 3000 commits, for at most 3 seconds, and follows each rename to a path that exists today. A folder counts as moved when at least two files left it and all of them went to the same place. Moves are told at the moment an agent asks for the old path. In a folder of several repositories, the one that owns the path is asked, and the answer names the path as seen from that folder. Moves become a sign only when sessions got lost there:
 
 ```text
 $ trodden survey
@@ -189,6 +209,44 @@ Git knows the new place of 1 moved path. After `trodden init`, an agent that ask
 ### Renamed functions
 
 When a search for a name that only code would have, such as `getUser` or `max_tries`, finds nothing, Trodden looks for the commit that took it out. If one other word stands in its place there and is still in the code, that is the new name. If not, the agent hears which commit removed it, and stops looking. The lookup ends after 2 seconds, and it stays silent when the name is elsewhere in the project or was never there.
+
+In a folder of several repositories, this works for a search that looked in only one of them, and the answer is about that one: `getUser` is no longer in `web`, but it may be in `api` now.
+
+### Stopped commands
+
+zsh does not start a command when a pattern on it matches no file, and mostly goes on with the rest of the line. `grep -rn run --include=*.ts . ; ls` then looks like a search that found nothing. The agent reads:
+
+```text
+- zsh stopped `grep` at `--include=*.ts`, which matches no file. Nothing of this command ran, so its silence is not an empty result. Quote the pattern: `--include='*.ts'`.
+```
+
+For the pattern of a path, such as `docs/*.toml`, the advice to quote it is left out. When zsh stopped `echo`, `cd`, `for` or another command of its own, it gives up the rest of the line too, and the answer adds that what follows may not have run either. In a loop, only some runs may be missing:
+
+```text
+- zsh stopped `ls` at `$d/*.ts` each time this matched no file. Those runs of the loop never started, so its silence is not an empty result. What other runs printed still holds.
+```
+
+A pattern in quotes, in a comment or in the text of a heredoc was never zsh's to stop, so a command that only prints such a line gets no answer.
+
+Trodden explains a stopped command once in a session, and once to each subagent. It looks into the log of the session to know whether it has, and stays silent when it finds none.
+
+When this happened in two or more conversations, `trodden survey` ends with the one setting that ends it, unless your `~/.zshrc` has it already. Trodden never changes that file:
+
+```text
+zsh stopped 11 commands in 2 conversations because a pattern matched no file. `setopt nonomatch` in ~/.zshrc ends this. Your own terminal then also passes such a pattern on as plain text, as bash does.
+```
+
+With `--json` the counts are in `stopped`, which is `null` when there is nothing to say.
+
+### Refused commands
+
+A rule such as `Bash(pkill *)` in `permissions.deny` of Claude Code refuses the whole line the command stands on. When that happened in two or more conversations of a project, the next one reads as it starts:
+
+```text
+- `pkill` is refused here, and everything else on the same line is lost with it. Leave it out.
+```
+
+This also works for a rule about what only starts a command, such as `Bash(sudo *)`. Trodden names no other way to do it: the rule is your word. It reads your own settings and those of the project at every start, so the line goes when the rule goes, and it names at most three commands. `trodden survey` lists them all, in `closed` with `--json`.
 
 ### Signs that expire
 

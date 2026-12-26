@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 
 use crate::git::output;
+use crate::miss::is_tellable;
 
 /// All the time one search may cost.
 const PATIENCE: Duration = Duration::from_secs(2);
@@ -52,7 +53,9 @@ pub fn fates(repo: &Path, pattern: &str) -> Vec<Fate> {
         return Vec::new();
     }
     let end = Instant::now() + PATIENCE;
-    asked(pattern).into_iter().filter_map(|old| fate(repo, old, end)).collect()
+    // Git puts a name with a line break in quotes.
+    let tellable = |fate: &Fate| !matches!(fate, Fate::Renamed { file, .. } if file.starts_with('"') || !is_tellable(file));
+    asked(pattern).into_iter().filter_map(|old| fate(repo, old, end)).filter(tellable).collect()
 }
 
 fn fate(repo: &Path, old: String, end: Instant) -> Option<Fate> {

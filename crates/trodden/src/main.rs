@@ -1,5 +1,6 @@
 //! trodden: the paths coding agents wear into a codebase.
 
+mod closed;
 mod git;
 mod miss;
 mod moves;
@@ -7,14 +8,17 @@ mod names;
 mod order;
 mod pave;
 mod repo;
+mod script;
 mod signs;
 mod slip;
+mod stop;
 mod survey;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use agent_sessions::hook::project as project_of;
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 
@@ -24,9 +28,9 @@ use survey::{Line, Survey};
 #[derive(Parser)]
 #[command(version, about = "Finds where coding agents look for things in your codebase, and where those things really are")]
 struct Cli {
-    /// The repository to look at.
-    #[arg(long, global = true, default_value = ".")]
-    repo: PathBuf,
+    /// Look at this repository instead of the one the current folder belongs to.
+    #[arg(long, global = true)]
+    repo: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -99,7 +103,8 @@ fn main() -> anyhow::Result<ExitCode> {
         }
         return Ok(ExitCode::SUCCESS);
     }
-    let repo = cli.repo.canonicalize().with_context(|| format!("{} is not a folder", cli.repo.display()))?;
+    let repo = project(cli.repo.as_deref(), &cli.command)?;
+    let places = |file: &Path| if cli.repo.is_some() { vec![repo.clone()] } else { places(file, &repo) };
     match cli.command {
         Command::Survey { min, top, json } => {
             let mut survey = survey::survey(&Repo::open(&repo));
@@ -110,6 +115,7 @@ fn main() -> anyhow::Result<ExitCode> {
                 println!("{}", serde_json::to_string_pretty(&survey)?);
             } else {
                 print(&survey, top, min, rarer);
+                print_shell(&survey);
             }
         }
         Command::Pave { min, write } => {
@@ -119,7 +125,7 @@ fn main() -> anyhow::Result<ExitCode> {
                 eprintln!("No guess with a known landing was made by {min} or more sessions.");
                 // Without new signs the old ones stay, except those that no longer hold.
                 if let Some(file) = write {
-                    let gone = pave::prune(&file, &repo)?;
+                    let gone = pave::prune(&file, &places(&file))?;
                     if gone > 0 {
                         eprintln!("{gone} stale signpost{} taken out of {}", if gone == 1 { "" } else { "s" }, file.display());
                     }
@@ -131,23 +137,88 @@ fn main() -> anyhow::Result<ExitCode> {
                 Some(file) => {
                     pave::write(&file, &block)?;
                     eprintln!("{} signpost{} in {}", worn.len(), if worn.len() == 1 { "" } else { "s" }, file.display());
+                    if project(None, &Command::Check { file: file.clone() })? != repo {
+                        eprintln!("To check them later: trodden --repo {} check {}", typed(&repo), typed(&file));
+                    }
                 }
                 None => print!("{block}"),
             }
         }
-        Command::Check { file } => return check(&file, &repo),
+        Command::Check { file } => return check(&file, &places(&file)),
         Command::Hook { .. } | Command::Init { .. } | Command::Nudge { .. } => unreachable!("handled above"),
     }
     Ok(ExitCode::SUCCESS)
 }
 
-fn check(file: &Path, repo: &Path) -> anyhow::Result<ExitCode> {
+/// The project a command is about: the one named, or else the one the current
+/// folder belongs to. A file inside a repository of its own speaks for that.
+fn project(named: Option<&Path>, command: &Command) -> anyhow::Result<PathBuf> {
+    if let Some(repo) = named {
+        return repo.canonicalize().with_context(|| format!("{} is not a folder", repo.display()));
+    }
+    let here = project_of(Path::new("."));
+    let other = match command {
+        Command::Check { file } => holder(file),
+        // Signs may also go to a file elsewhere, such as the agent's own.
+        Command::Pave { write: Some(file), .. } => holder(file).filter(|project| project.starts_with(&here)),
+        _ => None,
+    };
+    Ok(other.unwrap_or(here))
+}
+
+/// The folder a file lies in.
+fn folder(file: &Path) -> &Path {
+    // `NOTES.md` has the empty path as its folder.
+    file.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
+/// The repository a file lies in.
+fn holder(file: &Path) -> Option<PathBuf> {
+    Some(project_of(folder(file))).filter(|project| project.join(".git").exists())
+}
+
+/// Where the signs of a file may hold: in `repo`, or in the repository the file
+/// lies in. Without a `.git` nothing says where a project begins, so it may be
+/// any folder above the file.
+fn places(file: &Path, repo: &Path) -> Vec<PathBuf> {
+    let mut out = vec![repo.to_path_buf()];
+    match holder(file) {
+        Some(holder) => out.push(holder),
+        None if !repo.join(".git").exists() => out.extend(folder(file).canonicalize().iter().flat_map(|folder| folder.ancestors()).map(Path::to_path_buf)),
+        None => {}
+    }
+    out
+}
+
+/// A path as someone would type it.
+fn typed(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    let plain = path.chars().all(|c| c.is_alphanumeric() || matches!(c, '/' | '.' | '-' | '_'));
+    if plain { path.into_owned() } else { format!("'{}'", path.replace('\'', r"'\''")) }
+}
+
+fn check(file: &Path, places: &[PathBuf]) -> anyhow::Result<ExitCode> {
     let text = std::fs::read_to_string(file).with_context(|| format!("cannot read {}", file.display()))?;
-    let stale = pave::stale(&text, repo);
+    let stale = pave::stale(&text, places);
     for problem in &stale {
         println!("{problem}");
     }
     Ok(if stale.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+/// What no sign can mend: the commands the settings refuse, and those the shell
+/// stops until its owner changes one line.
+fn print_shell(survey: &Survey) {
+    if !survey.closed.is_empty() {
+        let names: Vec<String> = survey.closed.iter().map(|closed| format!("`{}` ({} conversations)", closed.command, closed.conversations)).collect();
+        println!("\nRefused by a rule in the agent's settings, each time with the whole line: {}.", names.join(", "));
+    }
+    if let Some(stopped) = &survey.stopped {
+        println!(
+            "\nzsh stopped {} commands in {} conversations because a pattern matched no file. `setopt nonomatch` in ~/.zshrc ends this. Your own terminal then also passes such a pattern on as plain text, as bash does.",
+            stopped.commands, stopped.conversations
+        );
+    }
 }
 
 fn print(survey: &Survey, top: usize, min: usize, rarer: usize) {

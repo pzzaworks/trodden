@@ -3,16 +3,20 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Mutex;
+use std::thread::{Scope, ScopedJoinHandle};
 
-use agent_sessions::map_sessions;
-use serde::Serialize;
+use agent_sessions::{EventKind, map_sessions};
+use serde::{Deserialize, Serialize};
 
+use crate::closed::{self, refused, rules};
 use crate::git;
 use crate::miss::{Kind, Miss, commonplace, footprint, misses, owner, telling, tokens};
 use crate::moves::moves;
 use crate::order::{stands, works_again};
 use crate::repo::Repo;
 use crate::slip::{Run, Slip, When, slips};
+use crate::stop;
 
 /// One thing agents wanted, walked by one or more sessions.
 #[derive(Debug, Serialize)]
@@ -50,6 +54,24 @@ pub struct Survey {
     /// Old paths whose place today git knows, wanted by an agent or not.
     #[serde(serialize_with = "count")]
     pub moves: BTreeMap<String, String>,
+    /// How often zsh did not start a command, when the owner should hear of it.
+    pub stopped: Option<Stopped>,
+    /// Commands the agent's settings refuse, the most often tried first.
+    pub closed: Vec<Closed>,
+}
+
+/// Commands that zsh stopped because a pattern matched no file.
+#[derive(Debug, Serialize)]
+pub struct Stopped {
+    pub commands: usize,
+    pub conversations: usize,
+}
+
+/// A command refused by a rule, and the conversations that ran into it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Closed {
+    pub command: String,
+    pub conversations: usize,
 }
 
 fn count<S: serde::Serializer>(moves: &BTreeMap<String, String>, to: S) -> Result<S::Ok, S::Error> {
@@ -57,30 +79,113 @@ fn count<S: serde::Serializer>(moves: &BTreeMap<String, String>, to: S) -> Resul
 }
 
 /// One conversation's misses, and every file it opened.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Walk {
     agent: String,
     misses: Vec<Miss>,
     footprint: BTreeSet<String>,
     slips: Vec<Slip>,
     runs: Vec<Run>,
+    /// Commands that never started, for each call. A copy has the same calls.
+    stopped: BTreeMap<Call, usize>,
+    refused: BTreeMap<Call, Vec<String>>,
 }
 
+/// A call's own id and time.
+type Call = (String, Option<String>);
+
 pub fn survey(repo: &Repo) -> Survey {
-    let (parts, unreadable) = map_sessions(repo.checkouts(), |session| {
-        let (slips, runs) = slips(session, repo);
-        let walk = Walk { agent: session.agent.clone(), misses: misses(session, repo), footprint: footprint(session, repo), slips, runs };
-        // A session that only stood above the repository says nothing about it.
-        let inside = session.cwd.as_deref().is_some_and(|cwd| repo.relative(cwd).is_some());
-        (inside || !walk.misses.is_empty() || !walk.slips.is_empty()).then(|| Part { id: session.id.clone(), conversation: session.conversation().to_owned(), walk })
+    // Git answers while the sessions are read: both take their time.
+    let (parts, unreadable, (moves, ghosts)) = std::thread::scope(|scope| {
+        let histories = Histories { repo, asked: Mutex::default() };
+        histories.ask(scope, String::new());
+        let (parts, unreadable) = read(repo, |walk| {
+            for miss in walk.misses.iter().filter(|miss| miss.kind == Kind::Path) {
+                histories.ask(scope, repo.owner(&miss.wanted));
+            }
+        });
+        (parts, unreadable, histories.answers())
     });
     let walks = conversations(parts);
     let mut agents = BTreeMap::new();
     for walk in &walks {
         *agents.entry(walk.agent.clone()).or_default() += 1;
     }
-    let moves = moves(repo);
-    Survey { sessions: walks.len(), unreadable, agents, lines: lines(&walks, repo, &deleted(repo), &moves), moves }
+    Survey { sessions: walks.len(), unreadable, agents, lines: lines(&walks, repo, &ghosts, &moves), moves, stopped: halts(&walks).filter(|_| !stop::settled()), closed: closed(&walks) }
+}
+
+/// Every session that says something about `repo`, and how many could not be
+/// read. `seen` hears of each one at once.
+fn read(repo: &Repo, seen: impl Fn(&Walk) + Sync) -> (Vec<Part>, usize) {
+    let rules = rules(repo);
+    map_sessions(repo.checkouts(), |session| {
+        let (slips, runs) = slips(session, repo);
+        let calls = || session.events.iter().enumerate().filter_map(|(at, event)| if let EventKind::Call { id, .. } = &event.kind { Some((at, (id.clone(), event.at.clone()))) } else { None });
+        let stopped = calls().map(|(at, call)| (call, stop::count(session, at, repo))).filter(|(_, count)| *count > 0).collect();
+        // Another agent has settings of its own.
+        let ruled = calls().filter(|_| session.agent == closed::AGENT && !rules.is_empty());
+        let refused = ruled.map(|(at, call)| (call, refused(session, at, &rules))).filter(|(_, names)| !names.is_empty()).collect();
+        let walk = Walk { agent: session.agent.clone(), misses: misses(session, repo), footprint: footprint(session, repo), slips, runs, stopped, refused };
+        seen(&walk);
+        // A session that only stood above the repository says nothing about it.
+        let inside = session.cwd.as_deref().is_some_and(|cwd| repo.relative(cwd).is_some());
+        (inside || !walk.misses.is_empty() || !walk.slips.is_empty() || !walk.stopped.is_empty()).then(|| Part { id: session.id.clone(), conversation: session.conversation().to_owned(), walk })
+    })
+}
+
+/// What one setting would end, when more than one conversation met it.
+fn halts(walks: &[Walk]) -> Option<Stopped> {
+    let conversations = walks.iter().filter(|walk| !walk.stopped.is_empty()).count();
+    (conversations >= 2).then(|| Stopped { commands: walks.iter().flat_map(|walk| walk.stopped.values()).sum(), conversations })
+}
+
+/// The commands that a rule refused in more than one conversation.
+fn closed(walks: &[Walk]) -> Vec<Closed> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for walk in walks {
+        for name in walk.refused.values().flatten().map(String::as_str).collect::<BTreeSet<_>>() {
+            *counts.entry(name).or_default() += 1;
+        }
+    }
+    let mut out: Vec<Closed> = counts.into_iter().filter(|(_, count)| *count >= 2).map(|(command, conversations)| Closed { command: command.to_owned(), conversations }).collect();
+    out.sort_by_key(|closed| std::cmp::Reverse(closed.conversations));
+    out
+}
+
+/// Where paths went, and which are gone.
+type History = (BTreeMap<String, String>, HashSet<String>);
+
+/// What git knows about this folder, and about each repository inside it where
+/// a session missed a path. Every one is asked once.
+struct Histories<'scope> {
+    repo: &'scope Repo,
+    asked: Mutex<BTreeMap<String, ScopedJoinHandle<'scope, History>>>,
+}
+
+impl<'scope> Histories<'scope> {
+    fn ask(&self, scope: &'scope Scope<'scope, '_>, owner: String) {
+        let repo = self.repo;
+        let mut asked = self.asked.lock().expect("no thread stops while it asks");
+        asked.entry(owner.clone()).or_insert_with(|| scope.spawn(move || history(repo, &owner)));
+    }
+
+    fn answers(self) -> History {
+        let (mut moves, mut ghosts) = History::default();
+        for asked in self.asked.into_inner().expect("no thread stops while it asks").into_values() {
+            let (moved, gone) = asked.join().unwrap_or_default();
+            moves.extend(moved);
+            ghosts.extend(gone);
+        }
+        (moves, ghosts)
+    }
+}
+
+/// The history of one repository, its paths as seen from the folder.
+fn history(repo: &Repo, owner: &str) -> History {
+    let place = repo.join(owner);
+    let seen = |path: String| if owner.is_empty() { path } else { format!("{owner}/{path}") };
+    let moves = moves(&place).into_iter().map(|(old, new)| (seen(old), seen(new))).collect();
+    (moves, deleted(&place).into_iter().map(seen).collect())
 }
 
 /// What one transcript holds, and the names its conversation goes by.
@@ -103,7 +208,8 @@ fn conversations(parts: Vec<Part>) -> Vec<Walk> {
         let name = |id: &str| (walk.agent.clone(), id.get(id.len().saturating_sub(36)..).unwrap_or(id).to_owned());
         let copied = walk.misses.iter().filter_map(|miss| miss.call.clone());
         let slipped = walk.slips.iter().filter_map(|slip| Some((slip.call.clone(), slip.when.time.clone()?)));
-        for key in [name(id), name(conversation)].into_iter().chain(copied).chain(slipped) {
+        let others = walk.stopped.keys().chain(walk.refused.keys()).filter_map(|(call, time)| Some((call.clone(), time.clone()?)));
+        for key in [name(id), name(conversation)].into_iter().chain(copied).chain(slipped).chain(others) {
             let (own, other) = (root(&first, at), root(&first, *seen.entry(key).or_insert(at)));
             first[own.max(other)] = own.min(other);
         }
@@ -120,6 +226,8 @@ fn conversations(parts: Vec<Part>) -> Vec<Walk> {
                 walk.footprint.extend(part.walk.footprint);
                 walk.slips.extend(part.walk.slips);
                 walk.runs.extend(part.walk.runs);
+                walk.stopped.extend(part.walk.stopped);
+                walk.refused.extend(part.walk.refused);
             }
         }
     }
@@ -330,7 +438,7 @@ mod tests {
 
     fn walk(agent: &str, misses: Vec<Miss>) -> Walk {
         let footprint = misses.iter().flat_map(|miss| &miss.visited).map(|stop| stop.path.clone()).collect();
-        Walk { agent: agent.into(), misses, footprint, slips: Vec::new(), runs: Vec::new() }
+        Walk { agent: agent.into(), misses, footprint, ..Walk::default() }
     }
 
     fn repo(files: &[&str]) -> tempfile::TempDir {
@@ -451,12 +559,32 @@ mod tests {
         assert_eq!(found[0].landing, None);
     }
 
+    #[test]
+    fn stops_and_refusals_count_once_for_each_conversation() {
+        let call = |id: &str| (id.to_owned(), Some(format!("time-{id}")));
+        let walk = |stopped: &[(&str, usize)], refused: &[&str]| Walk {
+            agent: "a".into(),
+            stopped: stopped.iter().map(|(id, count)| (call(id), *count)).collect(),
+            refused: refused.iter().map(|id| (call(id), vec!["pkill".to_owned()])).collect(),
+            ..Walk::default()
+        };
+        let seen = |parts: Vec<Part>| {
+            let walks = conversations(parts);
+            (halts(&walks).map(|stopped| (stopped.commands, stopped.conversations)), closed(&walks).iter().map(|closed| (closed.command.clone(), closed.conversations)).collect::<Vec<_>>())
+        };
+        let one = || part("one", "one", walk(&[("x", 2)], &["r"]));
+        assert_eq!(seen(vec![one()]), (None, vec![]));
+        assert_eq!(seen(vec![one(), part("copy", "copy", walk(&[("x", 2), ("y", 1)], &["r"]))]), (None, vec![]), "a resumed session is no second one");
+        assert_eq!(seen(vec![one(), part("helper", "one", walk(&[("z", 1)], &["s"]))]), (None, vec![]), "nor is a subagent");
+        assert_eq!(seen(vec![one(), part("two", "two", walk(&[("z", 1)], &["s", "t"]))]), (Some((3, 2)), vec![("pkill".to_owned(), 2)]));
+    }
+
     /// A session that slipped at its start and ran something before or after.
     fn slipped(wanted: &str, landing: Option<&str>, time: &str, ran: &[(&str, &str)]) -> Walk {
         let when = |at: usize, time: &str| When { at, time: Some(time.into()) };
         let slip = Slip { wanted: wanted.into(), landing: landing.map(Into::into), calls: 2, bytes: 10, when: when(5, time), call: format!("call-{time}") };
         let runs = ran.iter().map(|(name, time)| Run { names: vec![(*name).into()], when: when(if *time > slip.when.time.as_deref().unwrap() { 9 } else { 1 }, time) }).collect();
-        Walk { agent: "a".into(), misses: Vec::new(), footprint: BTreeSet::new(), slips: vec![slip], runs }
+        Walk { agent: "a".into(), slips: vec![slip], runs, ..Walk::default() }
     }
 
     fn answers(walks: &[Walk], repo: &Path) -> Vec<(String, Option<String>, usize)> {
