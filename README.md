@@ -155,7 +155,7 @@ Running it again replaces only what is between the two markers. When there is no
 
 | Command | What it does |
 | --- | --- |
-| `trodden trail [words]` | Prints what earlier sessions were asked and how they ended, or only those that hold these words. `--top 5` shows at most five |
+| `trodden trail [words]` | Prints what earlier sessions were asked and how they ended, or only those that hold these words. A day and time finds one of them: `trodden trail 2026-12-03 10:00:00`. `--top 5` shows at most five |
 | `trodden map` | Prints the map that agents get as they start |
 | `trodden survey` | Lists the wrong guesses and commands, the most walked first. `--min 3` leaves out guesses fewer sessions made, `--top 10` shows at most ten, `--json` prints JSON |
 | `trodden pave` | Prints the signs. `--write <file>` adds or refreshes them in a file |
@@ -313,16 +313,16 @@ npm run serve is gone
 
 ## Results
 
-Ten planning talks about a small shop, each with a plan at the end and no code. Fifty sessions later somebody comes back to each: "OK, let us have the product search that we talked about." We ran what the new sessions wrote and checked four settled details for every talk:
+Twenty planning talks about a small shop, each with a plan at the end and no code. Fifty sessions later somebody comes back to each: "OK, let us have the product search that we talked about." We ran what the new sessions wrote and checked four settled details for every talk. DeepSeek did ten of the talks:
 
 | | Without | With |
 | --- | --- | --- |
-| Details kept, Opus 5.6 | 108 of 120 | 120 of 120 |
+| Details kept, Opus 5.6 | 192 of 200 | 200 of 200 |
 | Details kept, DeepSeek V4.1 Flash | 32 of 40 | 40 of 40 |
-| Steps, Opus 5.6 | 6.1 | 3.9 |
+| Steps, Opus 5.6 | 6.4 | 3.5 |
 | Steps, DeepSeek V4.1 Flash | 25.0 | 15.8 |
 
-Where Claude Code had saved the plan in its own memory, Opus kept 40 of 40 details with and without Trodden. Finding the right talk was also measured alone: with 300 other requests on the disk, it came along with the new request in 643 of 672 cases. Full write-up: [As discussed](https://trodden.pzza.works/research/as-discussed).
+Where Claude Code had saved the plan in its own memory, Opus kept 40 of 40 details with and without Trodden. Finding the right talk was also measured alone: with 30, 100 or 300 other requests on the disk, it came along with the new request in 9,896 of 10,080 cases. Full write-up: [As discussed](https://trodden.pzza.works/research/as-discussed).
 
 Six requests in two real Rust projects, to Claude Code with Opus 5.6: four that go on with what an earlier session had looked into, such as "OK, make it five, as discussed", and two that say everything anew. Each ran twice without Trodden and twice with it, in a fresh copy with the log of that earlier session:
 
