@@ -67,6 +67,17 @@ fn a_shared_guess_becomes_a_sign_that_is_checked() {
     assert_eq!(failed("src/start.ts"), "- `src/start.ts` is not there; this project has `start.mjs`.");
     assert_eq!(failed("src/nowhere.ts"), "");
 
+    // The signs are kept for a day, without those that no longer hold.
+    let logs = (home.path().join(".claude"), home.path().join("away"));
+    std::fs::rename(&logs.0, &logs.1).unwrap();
+    let again = || nudge(json!({ "hook_event_name": "SessionStart", "cwd": repo }));
+    assert_eq!(again(), start);
+    std::fs::create_dir(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/auth.js"), "").unwrap();
+    assert_eq!(again(), "", "the guess is right now");
+    std::fs::remove_dir_all(repo.join("src")).unwrap();
+    std::fs::rename(&logs.1, &logs.0).unwrap();
+
     let notes = repo.join("NOTES.md");
     let file = notes.to_str().unwrap();
     std::fs::write(&notes, "# Notes\n\nKeep me.\n").unwrap();

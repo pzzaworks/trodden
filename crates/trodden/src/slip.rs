@@ -1,7 +1,6 @@
 //! Finds commands that were wrong in themselves, and the ones that did the
 //! same work a moment later. A test that fails because of the code is no slip.
 
-use std::path::Path;
 use std::sync::LazyLock;
 
 use agent_sessions::{Action, EventKind, Session, actions, shell};
@@ -10,6 +9,7 @@ use serde_json::Value;
 
 use crate::miss::{WINDOW, folder, normalize};
 use crate::order::Order;
+use crate::repo::Repo;
 
 /// A command that could not work here.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,7 +143,7 @@ struct Line {
     simple: bool,
 }
 
-fn line(session: &Session, at: usize, repo: &Path) -> Option<Line> {
+fn line(session: &Session, at: usize, repo: &Repo) -> Option<Line> {
     let EventKind::Call { name, input, .. } = &session.events[at].kind else { return None };
     let scripts: Vec<String> = actions(name, input).into_iter().filter_map(|action| if let Action::Shell { command } = action { Some(command) } else { None }).collect();
     let [script] = scripts.as_slice() else { return None };
@@ -160,7 +160,7 @@ fn line(session: &Session, at: usize, repo: &Path) -> Option<Line> {
     let hidden = script.contains([';', '\n']) || script.contains("||") || script.ends_with('&') || script.replace("&&", "").contains("& ");
     let orders = commands.iter().enumerate().filter(|(_, command)| !command.piped).filter_map(|(at, command)| {
         let dir = normalize(&folder(&cwd, command.cd.as_deref())?);
-        let inside = dir.strip_prefix(repo).ok()?.to_string_lossy().into_owned();
+        let inside = repo.relative(&dir)?.to_string_lossy().into_owned();
         let words: Vec<String> = command.words.iter().map(|word| word.trim_matches(['(', ')']).to_owned()).filter(|word| !word.is_empty()).collect();
         let shows = !hidden && !commands.get(at + 1).is_some_and(|next| next.piped);
         Some((Order::parse(&words, &inside)?, shows))
@@ -169,13 +169,13 @@ fn line(session: &Session, at: usize, repo: &Path) -> Option<Line> {
 }
 
 /// The commands of the call at `at` that could not work.
-pub fn slipped(session: &Session, at: usize, repo: &Path) -> Vec<String> {
+pub fn slipped(session: &Session, at: usize, repo: &Repo) -> Vec<String> {
     let mut out: Vec<String> = faults(session, at, repo).iter().map(|(order, fault)| wanted(order, fault)).collect();
     out.dedup();
     out
 }
 
-fn faults(session: &Session, at: usize, repo: &Path) -> Vec<(Order, Fault)> {
+fn faults(session: &Session, at: usize, repo: &Repo) -> Vec<(Order, Fault)> {
     let Some((text, _)) = session.result_of(at) else { return Vec::new() };
     let Some(line) = line(session, at, repo).filter(|line| line.simple) else { return Vec::new() };
     // Then the message may come from another machine.
@@ -186,7 +186,7 @@ fn faults(session: &Session, at: usize, repo: &Path) -> Vec<(Order, Fault)> {
 }
 
 /// The orders of a call that surely worked.
-fn worked(session: &Session, at: usize, repo: &Path) -> Vec<Order> {
+fn worked(session: &Session, at: usize, repo: &Repo) -> Vec<Order> {
     let Some((text, false)) = session.result_of(at) else { return Vec::new() };
     let Some(line) = line(session, at, repo).filter(|line| line.simple) else { return Vec::new() };
     if UNFINISHED.is_match(text) || line.orders.iter().any(|(order, _)| fault(order, text).is_some()) {
@@ -197,7 +197,7 @@ fn worked(session: &Session, at: usize, repo: &Path) -> Vec<Order> {
 }
 
 /// Every slip in a session, and every command that did start.
-pub fn slips(session: &Session, repo: &Path) -> (Vec<Slip>, Vec<Run>) {
+pub fn slips(session: &Session, repo: &Repo) -> (Vec<Slip>, Vec<Run>) {
     let mut slips: Vec<Slip> = Vec::new();
     let mut runs = Vec::new();
     for (at, event) in session.events.iter().enumerate() {
@@ -235,7 +235,7 @@ pub fn slips(session: &Session, repo: &Path) -> (Vec<Slip>, Vec<Run>) {
 }
 
 /// The next command of the same purpose that worked, before the user spoke again.
-fn follow(session: &Session, at: usize, repo: &Path, failed: &Order, fault: &Fault) -> (Option<String>, usize, usize) {
+fn follow(session: &Session, at: usize, repo: &Repo, failed: &Order, fault: &Fault) -> (Option<String>, usize, usize) {
     let mut calls = 1;
     let first = session.result_of(at).map_or(0, |(text, _)| text.len());
     let mut bytes = first;
@@ -261,6 +261,7 @@ fn follow(session: &Session, at: usize, repo: &Path, failed: &Order, fault: &Fau
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use agent_sessions::Event;
     use serde_json::json;
 
@@ -274,11 +275,11 @@ mod tests {
             events.push(EventKind::Result { call: id, text: (*text).into(), error: *error });
         }
         let events = events.into_iter().map(|kind| Event { cwd: Some(REPO.into()), at: None, kind }).collect();
-        Session { agent: "x".into(), id: "s".into(), cwd: Some(REPO.into()), sidechain: false, events }
+        Session { agent: "x".into(), id: "s".into(), cwd: Some(REPO.into()), sidechain: false, conversation: None, events }
     }
 
     fn learned(calls: &[(&str, &str, bool)]) -> Vec<(String, Option<String>)> {
-        slips(&session(calls), Path::new(REPO)).0.into_iter().map(|slip| (slip.wanted, slip.landing)).collect()
+        slips(&session(calls), &Repo::open(Path::new(REPO))).0.into_iter().map(|slip| (slip.wanted, slip.landing)).collect()
     }
 
     fn pair(wanted: &str, landing: &str) -> Vec<(String, Option<String>)> {
@@ -341,7 +342,7 @@ mod tests {
 
     #[test]
     fn a_command_that_started_is_remembered() {
-        let (_, runs) = slips(&session(&[("npm test", "1 failed", true), ("npm run lint && npm run x", "Missing script: \"lint\"", true), ("npm run y", "Permission denied", true), ("npm run z; echo $?", "This Bash command contains multiple operations. The following part requires approval: echo $?", true)]), Path::new(REPO));
+        let (_, runs) = slips(&session(&[("npm test", "1 failed", true), ("npm run lint && npm run x", "Missing script: \"lint\"", true), ("npm run y", "Permission denied", true), ("npm run z; echo $?", "This Bash command contains multiple operations. The following part requires approval: echo $?", true)]), &Repo::open(Path::new(REPO)));
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].names, ["npm test", "npm"]);
     }

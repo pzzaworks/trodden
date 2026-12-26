@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::bail;
+use serde::{Deserialize, Serialize};
 
 use crate::miss::Kind;
 use crate::order::{stands, works_again};
@@ -12,14 +13,31 @@ use crate::survey::Line;
 const START: &str = "<!-- trodden:start -->";
 const END: &str = "<!-- trodden:end -->";
 
-/// The Markdown block for every line that has a landing.
-pub fn signposts(lines: &[&Line]) -> String {
-    format!("{START}\n## Where things are\n\n{}{END}\n", list(lines))
+/// One guess and where it leads, as it is kept between two surveys.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Sign {
+    kind: Kind,
+    wanted: String,
+    landing: String,
+    walkers: BTreeSet<usize>,
 }
 
-/// The same list for a hook's answer.
-pub fn plain(lines: &[&Line]) -> String {
-    format!("Where things are:\n{}", list(lines).trim_end())
+impl Sign {
+    /// The sign for a line, when it leads somewhere.
+    pub fn of(line: &Line) -> Option<Self> {
+        let kind = if line.kind == Kind::Name { Kind::Search } else { line.kind };
+        Some(Self { kind, wanted: line.wanted.clone(), landing: line.landing.clone()?, walkers: line.walkers.clone() })
+    }
+
+    pub fn holds(&self, repo: &Path) -> bool {
+        problems(&list(std::slice::from_ref(self)), repo).is_empty()
+    }
+}
+
+/// The Markdown block for every line that has a landing.
+pub fn signposts(lines: &[&Line]) -> String {
+    let signs: Vec<Sign> = lines.iter().filter_map(|line| Sign::of(line)).collect();
+    format!("{START}\n## Where things are\n\n{}{END}\n", list(&signs))
 }
 
 /// The guesses one landing answers, and the sessions that made them.
@@ -29,14 +47,13 @@ struct Place<'a> {
     walkers: BTreeSet<usize>,
 }
 
-fn list(lines: &[&Line]) -> String {
+/// The signs as Markdown, one line for each landing.
+pub fn list(signs: &[Sign]) -> String {
     let mut places: BTreeMap<(Kind, &str), Place> = BTreeMap::new();
-    for line in lines {
-        if let Some(landing) = &line.landing {
-            let place = places.entry((line.kind, landing)).or_default();
-            place.wanted.push(&line.wanted);
-            place.walkers.extend(&line.walkers);
-        }
+    for sign in signs {
+        let place = places.entry((sign.kind, &sign.landing)).or_default();
+        place.wanted.push(&sign.wanted);
+        place.walkers.extend(&sign.walkers);
     }
     let mut out = String::new();
     for ((kind, landing), Place { wanted, walkers }) in places {
@@ -45,7 +62,7 @@ fn list(lines: &[&Line]) -> String {
         let seen = format!("{} session{}", walkers.len(), if walkers.len() == 1 { "" } else { "s" });
         out.push_str(&match kind {
             Kind::Path => format!("- `{landing}` (not {wanted}; {seen})\n"),
-            Kind::Search => format!("- `{landing}` (searching for {wanted} finds nothing; {seen})\n"),
+            Kind::Name | Kind::Search => format!("- `{landing}` (searching for {wanted} finds nothing; {seen})\n"),
             Kind::Command => format!("- Run `{landing}` (not {wanted}; {seen})\n"),
         });
     }

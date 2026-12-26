@@ -4,6 +4,7 @@ mod miss;
 mod moves;
 mod order;
 mod pave;
+mod repo;
 mod signs;
 mod slip;
 mod survey;
@@ -15,6 +16,7 @@ use std::process::ExitCode;
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 
+use repo::Repo;
 use survey::{Line, Survey};
 
 #[derive(Parser)]
@@ -98,7 +100,7 @@ fn main() -> anyhow::Result<ExitCode> {
     let repo = cli.repo.canonicalize().with_context(|| format!("{} is not a folder", cli.repo.display()))?;
     match cli.command {
         Command::Survey { min, top, json } => {
-            let mut survey = survey::survey(&repo);
+            let mut survey = survey::survey(&Repo::open(&repo));
             survey.lines.retain(|line| line.sessions >= min);
             if json {
                 println!("{}", serde_json::to_string_pretty(&survey)?);
@@ -107,7 +109,7 @@ fn main() -> anyhow::Result<ExitCode> {
             }
         }
         Command::Pave { min, write } => {
-            let survey = survey::survey(&repo);
+            let survey = survey::survey(&Repo::open(&repo));
             let worn: Vec<&Line> = survey.lines.iter().filter(|line| line.sessions >= min && line.landing.is_some()).collect();
             if worn.is_empty() {
                 eprintln!("No guess with a known landing was made by {min} or more sessions.");

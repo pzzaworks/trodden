@@ -156,9 +156,9 @@ For an agent without a readable log, have it run `trodden hook --agent <name>` a
 
 ## How it works
 
-1. **Read the transcripts.** Every session of a supported agent that worked in this repository.
+1. **Read the transcripts.** Every session of a supported agent that worked in this repository or in another worktree of it that is still there. A conversation and its subagents count as one session.
 2. **Find the misses.** A read of a path that is not there, a search that matched nothing, a command that could not work here.
-3. **Group them.** `src/lib/Auth.ts`, `**/auth*` and `auth` are one question: where is auth?
+3. **Group them.** `src/lib/Auth.ts`, `**/auth*` and `auth` are one question: where is auth? A name that every folder has, such as `README.md` or `package.json`, is asked about per folder. In a folder of several repositories, each has its own answers.
 4. **Find the landing.** The file git says it moved to, the file that answers by name, or else the one most of these sessions opened and few of the others did. A file everybody opens is a crossroads, not an answer.
 5. **Put up the signs.** `trodden pave` prints them, or keeps them up to date in a file you choose.
 
