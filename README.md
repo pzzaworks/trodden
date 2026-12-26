@@ -78,6 +78,8 @@ With Homebrew:
 brew install pzzaworks/tap/trodden
 ```
 
+Homebrew may ask once whether to trust this formula, since it comes from us and not from Homebrew itself.
+
 Or with Rust 1.90 or newer:
 
 ```bash
