@@ -165,7 +165,7 @@ fn main() -> anyhow::Result<ExitCode> {
             let trail = trail::Trail::read(&Repo::open(&repo));
             let turns = trail.turns("");
             let holds = |turn: &&&trail::Turn| {
-                let text = format!("{}\n{}\n{}", turn.asked, turn.said, turn.changed.iter().map(String::as_str).collect::<Vec<_>>().join("\n")).to_lowercase();
+                let text = format!("{}\n{}\n{}\n{}", trail::moment(turn), turn.asked, turn.said, turn.changed.iter().map(String::as_str).collect::<Vec<_>>().join("\n")).to_lowercase();
                 words.iter().all(|word| text.contains(word))
             };
             let found: Vec<String> = turns.iter().filter(holds).take(top).map(|turn| trail::whole(turn, usize::MAX)).collect();

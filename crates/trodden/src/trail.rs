@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use agent_sessions::seek::{Request, heard, stems};
+use agent_sessions::seek::{heard, stems};
 use agent_sessions::words::{cut, hide, line, typed, visible};
 use agent_sessions::{EventKind, Session, pages};
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,20 @@ const ANSWERS: usize = 7_600;
 const ASIDE: usize = 5_000;
 /// Two texts that share less than about two rare words are not about the same thing.
 const RELATED: f64 = 4.0;
+/// Unless the user says that there was a talk: then the closest one is meant.
+const REFERRED: f64 = 2.5;
+/// In a young project every word is rare. It is weighed as if there had been this many requests.
+const YOUNG: usize = 30;
+/// How people point back at a talk. The words say that there was one, not what it was about.
+const BACK: &[&str] = &[
+    "discus", "agreed", "talked", "propos", "sugges", "planne", "settle", "decide", "worked", "earlie", "previo", "before", "yester", "said", "mentio",
+    "konuşt", "konust", "anlaşt", "anlast", "dediği", "dedigi", "söyled", "soyled", "planla", "önceki", "onceki", "bespro", "verein", "geplan", "acorda", "hablam", "discut", "conven",
+];
+/// What stands around it in such a sentence, and in every other one.
+const EMPTY: &[&str] = &["the", "and", "let", "now", "way", "for", "that", "this", "with", "our", "you", "your", "how", "out", "are", "was", "who", "please", "build", "add", "make", "write", "time", "thing", "like", "want", "need", "can", "could", "have", "has", "not", "but", "all", "one", "from", "into", "when", "what", "which", "will", "would", "should", "about", "against"];
+/// A plan is longer than the answer to a question.
+const PLAN: usize = 600;
+const PLANS_TOLD: usize = 20;
 /// An answer below this says "Done." and no more.
 const TELLING: usize = 80;
 
@@ -120,6 +134,11 @@ impl Trail {
     }
 }
 
+/// When a turn ended, to the second, so that it names one.
+pub fn moment(turn: &Turn) -> String {
+    turn.at.get(..19).unwrap_or(&turn.at).replace('T', " ")
+}
+
 /// One turn in full, as far as `most` allows.
 pub fn whole(turn: &Turn, most: usize) -> String {
     let changed: Vec<&str> = turn.changed.iter().take(12).map(String::as_str).collect();
@@ -167,28 +186,64 @@ pub fn tell(trail: &Trail, own: &str) -> Option<String> {
     (out.len() > 1).then(|| out.join("\n\n"))
 }
 
-/// The answers of earlier sessions that are about what the user asks now, best first.
-fn about<'a>(turns: &[&'a Turn], asked: &str) -> Vec<&'a Turn> {
-    let words: Vec<[BTreeSet<String>; 2]> = turns.iter().map(|turn| [stems(&turn.asked), stems(&format!("{} {}", turn.said, turn.changed.iter().map(String::as_str).collect::<Vec<_>>().join(" ")))]).collect();
-    let Some(request) = Request::new(asked, words.iter().map(|words| words.iter().flatten().collect()).collect()) else { return Vec::new() };
+/// A long answer that changed no file: something was worked out and may still have to be done.
+fn is_plan(turn: &Turn) -> bool {
+    turn.changed.is_empty() && turn.said.chars().count() > PLAN
+}
+
+/// The answers of earlier sessions that are about what the user asks now, best
+/// first. When the user points back at a talk, also the plans it may have been.
+fn about<'a>(turns: &[&'a Turn], asked: &str) -> (Vec<&'a Turn>, Vec<&'a Turn>) {
+    // In an answer the number of lines that speak of a thing shows whether it is about it.
+    let lines = |turn: &Turn| {
+        let mut out: BTreeMap<String, f64> = BTreeMap::new();
+        for word in turn.said.lines().chain(turn.changed.iter().map(String::as_str)).flat_map(stems) {
+            *out.entry(word).or_default() += 1.0;
+        }
+        out
+    };
+    let words: Vec<(BTreeSet<String>, BTreeMap<String, f64>)> = turns.iter().map(|turn| (stems(&turn.asked), lines(turn))).collect();
+    let mut request = stems(asked);
+    // "OK, go on" is about whatever came before it.
+    if request.len() < 3 {
+        return (Vec::new(), Vec::new());
+    }
+    let all = request.len();
+    request.retain(|word| !BACK.contains(&word.as_str()));
+    let referred = request.len() < all;
+    let least = if referred { REFERRED } else { RELATED };
+    request.retain(|word| !EMPTY.contains(&word.as_str()));
+    // A word of many talks says less than a rare one, but it still tells two of them apart.
+    let weight = |word: String| {
+        let count = words.iter().filter(|(asked, said)| asked.contains(&word) || said.contains_key(&word)).count();
+        (count > 0).then(|| ((turns.len().max(YOUNG) as f64 / count as f64).ln(), word))
+    };
+    let request: Vec<(f64, String)> = request.into_iter().filter_map(weight).collect();
     // The question says best what a talk was about; an answer touches on many things.
-    let value = |words: &[BTreeSet<String>; 2]| request.shares(&words[0]) + request.shares(&words[1]) / 2.0;
-    let mut found: Vec<(f64, &Turn)> = words.iter().map(value).zip(turns.iter().copied()).filter(|(value, _)| *value >= RELATED).collect();
+    let share = |(asked, said): &(BTreeSet<String>, BTreeMap<String, f64>), word: &String| f64::from(u8::from(asked.contains(word))) + said.get(word).map_or(0.0, |lines| lines / (lines + 1.5));
+    let value = |words: &(BTreeSet<String>, BTreeMap<String, f64>)| request.iter().map(|(value, word)| value * share(words, word)).sum::<f64>();
+    let likely = |turn: &Turn| if referred && is_plan(turn) { 1.4 } else { 1.0 };
+    let mut found: Vec<(f64, &Turn)> = words.iter().map(value).zip(turns.iter().copied()).map(|(value, turn)| (value * likely(turn), turn)).collect();
     // The sort keeps the newest first among equals.
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let least = found.first().map_or(0.0, |best| best.0) * 0.6;
-    found.into_iter().take_while(|(value, _)| *value >= least).map(|(_, turn)| turn).collect()
+    let least = least.max(found.first().map_or(0.0, |best| best.0) * 0.6);
+    let near = found.partition_point(|(value, _)| *value >= least);
+    let plans = found.iter().filter(|(_, turn)| referred && is_plan(turn)).map(|(_, turn)| *turn).collect();
+    (found[..near].iter().map(|(_, turn)| *turn).collect(), plans)
 }
 
 /// What goes with a request: how earlier talks about it ended. `log` holds what
 /// this session has already heard, and `own` is its name.
 pub fn recall(trail: &Trail, own: &str, asked: &str, log: &str) -> Option<String> {
     const HEAD: &str = "Earlier sessions in this project were about what the user asks now. This is how they ended, word for word. The user may refer to it without saying so. Build on it instead of finding it out again; lines may have moved since.";
+    const PLANS: &str = "The user points back at a talk, perhaps in other words than were used then. These also ended in a plan and changed no file. If one of them is meant, print it with its day and time, as in";
     let turns = trail.turns(own);
     let asked = line(&typed(asked));
+    let (near, plans) = about(&turns, &asked);
     let mut left = ASIDE - HEAD.chars().count();
     let mut out = vec![HEAD.to_owned()];
-    for turn in about(&turns, &asked).into_iter().take(3) {
+    let mut told = BTreeSet::new();
+    for turn in near.into_iter().take(3) {
         // The start of an answer shows whether it was told, whole or cut.
         let start: String = turn.said.chars().take(120).collect();
         let text = whole(turn, if out.len() == 1 { NEWEST - 500 } else { OLDER });
@@ -196,9 +251,18 @@ pub fn recall(trail: &Trail, own: &str, asked: &str, log: &str) -> Option<String
         if turn.asked != asked && size <= left && !heard(log, &start) {
             left -= size;
             out.push(text);
+            told.insert(&turn.at);
         }
     }
-    (out.len() > 1).then(|| out.join("\n\n"))
+    if out.len() == 1 {
+        out.clear();
+    }
+    let plans: Vec<&Turn> = plans.into_iter().filter(|turn| turn.asked != asked && !told.contains(&turn.at) && !heard(log, &turn.said.chars().take(120).collect::<String>())).take(PLANS_TOLD).collect();
+    if let Some(first) = plans.first() {
+        let list = plans.iter().map(|turn| format!("- {}: {}", moment(turn), cut(&turn.asked, 110))).collect::<Vec<_>>().join("\n");
+        out.push(format!("{PLANS} `trodden trail {}`:\n{list}", moment(first)));
+    }
+    (!out.is_empty()).then(|| out.join("\n\n"))
 }
 
 #[cfg(test)]
@@ -217,6 +281,27 @@ mod tests {
         assert_eq!(recall(&trail, "", asked, &serde_json::json!({ "text": said }).to_string()), None, "it has heard that");
         assert_eq!(recall(&trail, "a", asked, ""), None, "a session knows what it did itself");
         assert_eq!(recall(&trail, "", "Change the page", ""), None);
+    }
+
+    fn plan(day: usize, asked: &str, about: &str) -> Turn {
+        Turn { changed: BTreeSet::new(), said: format!("{about}\n{}", "It goes into a file of its own, with a test beside it.\n".repeat(14)), ..turn(day, asked, "") }
+    }
+
+    #[test]
+    fn a_word_of_many_talks_still_tells_them_apart() {
+        let things = ["gift cards", "coupons", "refunds", "points", "receipts", "invoices", "returns", "holds"];
+        let trail = trail(things.iter().enumerate().map(|(n, thing)| plan(n + 1, &format!("How would you do {thing}?"), &format!("The {thing} are stored per order. A gift card counts as money, so an order with a gift card is paid in full."))).collect());
+        let said = recall(&trail, "", "Build the gift cards now, the way we discussed.", "").unwrap();
+        assert!(said.starts_with("Earlier sessions") && said.find("How would you do gift cards?").unwrap() < said.find("How would you do coupons?").unwrap_or(usize::MAX), "{said}");
+    }
+
+    #[test]
+    fn a_talk_in_other_words_is_named() {
+        let talks = vec![plan(3, "People want to choose when the parcel comes.", "Three windows a day."), turn(4, "Rename the mug", &"The mug has its new name now. ".repeat(30))];
+        let trail = trail(talks);
+        let said = recall(&trail, "", "OK, build the delivery slots that we talked about.", "").unwrap();
+        assert!(said.contains("`trodden trail 2026-12-03 10:00:00`") && said.contains("- 2026-12-03 10:00:00: People want to choose") && !said.contains("Rename the mug"), "{said}");
+        assert_eq!(recall(&trail, "", "OK, build the delivery slots for the van.", ""), None, "nobody spoke of a talk");
     }
 
     fn turn(day: usize, asked: &str, said: &str) -> Turn {
