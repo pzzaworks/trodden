@@ -45,6 +45,59 @@ fn git(repo: &Path, args: &[&str]) {
 }
 
 #[test]
+fn a_session_starts_with_what_the_last_ones_found_and_a_map() {
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let repo = repo.path().canonicalize().unwrap();
+    for (file, text) in [("cart.ts", "// Adds up the cart.\nexport function total() {}\n"), ("pay.ts", "export const pay = 1;\n"), ("notes.md", "# Notes\n")] {
+        std::fs::write(repo.join(file), text).unwrap();
+    }
+    let slug = repo.to_string_lossy().replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+    let folder = home.path().join(".claude/projects").join(slug);
+    std::fs::create_dir_all(&folder).unwrap();
+    let log = |id: &str, day: usize, asked: &str, calls: &[(&str, Value)], said: &str| {
+        let line = |kind: &str, content: Value| json!({ "type": kind, "sessionId": id, "cwd": repo, "timestamp": format!("2026-12-{day:02}T10:00:00Z"), "message": { "role": kind, "content": content } }).to_string();
+        let mut lines = vec![line("user", asked.into())];
+        for (at, (name, input)) in calls.iter().enumerate() {
+            lines.push(line("assistant", json!([{ "type": "tool_use", "id": format!("c{at}"), "name": name, "input": input }])));
+            lines.push(line("user", json!([{ "type": "tool_result", "tool_use_id": format!("c{at}"), "content": "x" }])));
+        }
+        lines.push(line("assistant", json!([{ "type": "text", "text": said }])));
+        std::fs::write(folder.join(format!("{id}.jsonl")), lines.join("\n")).unwrap();
+    };
+    let open = |file: &str| ("Read", json!({ "file_path": repo.join(file) }));
+    let found = "The total is wrong because `total` in `cart.ts` rounds each line. Rounding once at the end broke the tax, so I took that back.";
+    log("aaaa1111", 1, "Why is the total wrong?", &[open("cart.ts"), open("pay.ts"), ("Bash", json!({ "command": "sed -i '' 's/a/b/' cart.ts" }))], found);
+    log("bbbb2222", 2, "Is it done?", &[open("notes.md"), open("cart.ts")], "Yes.");
+
+    let start = |args: &[&str], payload: Value| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_trodden"))
+            .env_clear().env("HOME", home.path()).env("PATH", std::env::var_os("PATH").unwrap()).args(args)
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), payload.to_string().as_bytes()).unwrap();
+        let said = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+        serde_json::from_str::<Value>(&said).map_or(said, |said| said["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default().to_owned())
+    };
+    let payload = |event: &str| json!({ "hook_event_name": event, "cwd": repo, "session_id": "cccc3333" });
+    let trail = start(&["nudge", "--agent", "claude", "--trail"], payload("SessionStart"));
+    assert!(trail.contains(&format!("## 2026-12-01 10:00\nAsked: Why is the total wrong?\nChanged: cart.ts\nEnded with: {found}")) && !trail.contains("Yes."), "{trail}");
+    let map = start(&["nudge", "--agent", "claude"], payload("SessionStart"));
+    assert!(map.starts_with("Map of this project") && map.ends_with("\ncart.ts (2) Adds up the cart.\n  total:2\nnotes.md (1)\npay.ts (1)\n  pay:1"), "{map}");
+    assert_eq!(start(&["nudge", "--agent", "claude"], payload("SubagentStart")), map, "a subagent starts with the same map");
+    // One plugin gives one note.
+    let both = start(&["nudge", "--agent", "opencode"], payload("SessionStart"));
+    assert!(both.contains("Map of this project") && both.contains("Ended with: The total"), "{both}");
+    // A session that goes on knows what it did, unless its context was summarized.
+    let own = |source: &str| start(&["nudge", "--agent", "claude", "--trail"], json!({ "hook_event_name": "SessionStart", "source": source, "cwd": repo, "session_id": "aaaa1111" }));
+    assert_eq!(own("resume"), "");
+    assert_eq!(own("compact"), trail);
+
+    let printed = |args: &[&str]| String::from_utf8(trodden(home.path(), &repo, args).stdout).unwrap();
+    assert!(printed(&["trail", "tax", "cart.ts"]).ends_with(&format!("Ended with: {found}\n")));
+    assert_eq!(printed(&["trail", "invoice"]), "");
+    assert_eq!(printed(&["map"]), format!("{map}\n"));
+}
+
+#[test]
 fn a_shared_guess_becomes_a_sign_that_is_checked() {
     let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let repo = repo.path().canonicalize().unwrap();
@@ -691,5 +744,7 @@ fn init_registers_subagents_only_where_there_is_an_event_for_them() {
     assert_eq!(standing(home.path(), home.path(), &["init", "--agent", "claude,codex,qwen"]).0, Some(0));
     let events = |file: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(home.path().join(file)).unwrap()).unwrap()["hooks"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
     assert_eq!(events(".claude/settings.json"), ["SessionStart", "SubagentStart", "PostToolUse", "PostToolUseFailure"]);
+    let starts: Value = serde_json::from_str(&std::fs::read_to_string(home.path().join(".claude/settings.json")).unwrap()).unwrap();
+    assert_eq!(starts["hooks"]["SessionStart"].as_array().unwrap().len(), 2, "the map and the trail");
     assert_eq!((events(".codex/hooks.json"), events(".qwen/settings.json").len()), (vec!["SessionStart".to_owned(), "PostToolUse".to_owned()], 3));
 }

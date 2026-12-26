@@ -2,6 +2,7 @@
 
 mod closed;
 mod git;
+mod map;
 mod miss;
 mod moves;
 mod names;
@@ -13,6 +14,7 @@ mod signs;
 mod slip;
 mod stop;
 mod survey;
+mod trail;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -67,10 +69,23 @@ enum Command {
         #[arg(long)]
         remove: bool,
     },
+    /// Show what earlier sessions here did and found out, the newest first.
+    Trail {
+        /// Only what holds all of these words.
+        words: Vec<String>,
+        /// Show at most this many.
+        #[arg(long, default_value_t = 5)]
+        top: usize,
+    },
+    /// Show the files that sessions needed most, with the names in them.
+    Map,
     /// A hook that tells an agent where things are: as it starts, and after a wrong guess.
     Nudge {
         #[arg(long)]
         agent: String,
+        /// Tell what earlier sessions did instead. An agent cuts one long note, but reads two.
+        #[arg(long)]
+        trail: bool,
     },
     /// Record a hook payload from stdin, for agents without a readable log.
     Hook {
@@ -92,11 +107,11 @@ fn main() -> anyhow::Result<ExitCode> {
         agent_sessions::setup::init("trodden", agents, *remove, signs::wishes)?;
         return Ok(ExitCode::SUCCESS);
     }
-    if let Command::Nudge { agent } = &cli.command {
+    if let Command::Nudge { agent, trail } = &cli.command {
         let mut payload = String::new();
         std::io::stdin().read_to_string(&mut payload)?;
         // The agent's work goes on whatever happens here.
-        match signs::nudge(agent, &payload) {
+        match signs::nudge(agent, &payload, *trail) {
             Ok(Some(answer)) => println!("{answer}"),
             Ok(None) => {}
             Err(error) => eprintln!("trodden: {error:#}"),
@@ -145,6 +160,28 @@ fn main() -> anyhow::Result<ExitCode> {
             }
         }
         Command::Check { file } => return check(&file, &places(&file)),
+        Command::Trail { words, top } => {
+            let words: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
+            let trail = trail::Trail::read(&Repo::open(&repo));
+            let turns = trail.turns("");
+            let holds = |turn: &&&trail::Turn| {
+                let text = format!("{}\n{}\n{}", turn.asked, turn.said, turn.changed.iter().map(String::as_str).collect::<Vec<_>>().join("\n")).to_lowercase();
+                words.iter().all(|word| text.contains(word))
+            };
+            let found: Vec<String> = turns.iter().filter(holds).take(top).map(|turn| trail::whole(turn, usize::MAX)).collect();
+            if found.is_empty() {
+                eprintln!("No session in {} {}", repo.display(), if words.is_empty() { "ended with an answer.".to_owned() } else { format!("speaks of {}.", words.join(" ")) });
+            } else {
+                println!("{}", found.join("\n\n"));
+            }
+        }
+        Command::Map => {
+            let repo = Repo::open(&repo);
+            match map::draw(&repo, &trail::Trail::read(&repo), trail::ROOM) {
+                Some(map) => println!("{map}"),
+                None => eprintln!("Sessions have opened too few files here to draw a map."),
+            }
+        }
         Command::Hook { .. } | Command::Init { .. } | Command::Nudge { .. } => unreachable!("handled above"),
     }
     Ok(ExitCode::SUCCESS)

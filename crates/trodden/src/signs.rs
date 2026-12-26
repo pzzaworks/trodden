@@ -12,6 +12,7 @@ use ignore::WalkBuilder;
 use serde_json::{Value, json};
 
 use crate::closed;
+use crate::map;
 use crate::miss::{Kind, everywhere, is_tellable, missed, searched, stem};
 use crate::moves::moved;
 use crate::names::{Fate, fates};
@@ -20,6 +21,7 @@ use crate::pave::{self, Sign};
 use crate::repo::Repo;
 use crate::slip::slipped;
 use crate::stop::{self, note};
+use crate::trail::{self, Trail};
 use crate::survey::{Closed, Stopped, Survey, subject, survey};
 
 /// Reading every session takes a second or two, so a survey is kept this long.
@@ -33,10 +35,18 @@ const MOST_FOR_HELPER: usize = 5;
 /// Refused commands to name before the signs.
 const MOST_CLOSED: usize = 3;
 
+/// Runs one hook for each moment, and takes a note of any length.
+const WHOLE: &str = "opencode";
+/// A subagent has one errand, and gets the middle of the map.
+const ROOM_FOR_HELPER: usize = 6_000;
+
 /// What to run in an agent, and when.
 pub fn wishes(host: &Host) -> Vec<(Moment, String)> {
     let run = format!("nudge --agent {}", host.id);
     let mut out: Vec<(Moment, String)> = [Moment::Start, Moment::Helper, Moment::After, Moment::Failed].map(|moment| (moment, run.clone())).into();
+    if host.id != WHOLE {
+        out.push((Moment::Start, format!("{run} --trail")));
+    }
     if host.recorded {
         out.push((Moment::Prompt, format!("hook --agent {}", host.id)));
     }
@@ -44,8 +54,8 @@ pub fn wishes(host: &Host) -> Vec<(Moment, String)> {
 }
 
 /// Answers one hook event, or stays silent.
-pub fn nudge(agent: &str, payload: &str) -> anyhow::Result<Option<String>> {
-    let recorded = host_of(agent).is_some_and(|host| host.recorded);
+pub fn nudge(agent: &str, payload: &str, trail: bool) -> anyhow::Result<Option<String>> {
+    let recorded = !trail && host_of(agent).is_some_and(|host| host.recorded);
     let kept = if recorded { hook::capture(agent, payload, &hook::root())? } else { None };
     let payload: Value = serde_json::from_str(payload).context("the hook payload is not JSON")?;
     let event = payload["hook_event_name"].as_str().unwrap_or_default().to_lowercase();
@@ -54,7 +64,20 @@ pub fn nudge(agent: &str, payload: &str) -> anyhow::Result<Option<String>> {
     let helper = event == "subagentstart";
     let text = if start || helper {
         let folder = payload["cwd"].as_str().or_else(|| payload["workspace_roots"][0].as_str()).unwrap_or(".");
-        at_start(agent, &Repo::open(&hook::project(Path::new(folder))), helper)?
+        let repo = Repo::open(&hook::project(Path::new(folder)));
+        let walked = Trail::read(&repo);
+        // After a summary a session has lost its own way too.
+        let own = if payload["source"] == "compact" { "" } else { payload["session_id"].as_str().unwrap_or_default() };
+        let told = || trail::tell(&walked, own);
+        if trail {
+            told()
+        } else {
+            let first = at_start(agent, &repo, helper)?;
+            let room = (if helper { ROOM_FOR_HELPER } else { trail::ROOM }).saturating_sub(first.as_ref().map_or(0, |text| text.chars().count() + 2));
+            let last = if agent == WHOLE && !helper { told() } else { None };
+            let parts: Vec<String> = [first, map::draw(&repo, &walked, room), last].into_iter().flatten().collect();
+            (!parts.is_empty()).then(|| parts.join("\n\n"))
+        }
     } else {
         after(agent, &payload, kept.as_deref())?
     };

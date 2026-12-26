@@ -400,8 +400,32 @@ pub fn searched(session: &Session, at: usize, repo: &Repo) -> Option<PathBuf> {
     only.or_else(|| repo.join(".git").exists().then(|| repo.to_path_buf()))
 }
 
+/// The repository files a call wrote. A script names them in its text, where
+/// the shell sees no path.
+pub fn changed(session: &Session, at: usize, repo: &Repo) -> Vec<String> {
+    static WRITES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<<|\bsed -i|\bperl -\S*i|\btee\b|[^0-9&>-]>>? ?[\w./]").expect("a valid pattern"));
+    static NAMED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\w@./-]+\.\w{1,6}\b").expect("a valid pattern"));
+    let EventKind::Call { name, input, .. } = &session.events[at].kind else { return Vec::new() };
+    let cwd = session.cwd_at(at).cloned().unwrap_or_else(|| repo.to_path_buf());
+    let mut out = Vec::new();
+    for action in actions(name, input) {
+        match action {
+            Action::Write { path, .. } => out.extend(inside(repo, &cwd, &path)),
+            Action::Shell { command } if WRITES.is_match(&command) => {
+                let mut dirs = vec![cwd.clone()];
+                dirs.extend(shell::parse(&command).0.iter().filter_map(|part| folder(&cwd, part.cd.as_deref())));
+                dirs.dedup();
+                out.extend(NAMED.find_iter(&command).filter_map(|found| dirs.iter().rev().filter_map(|dir| inside(repo, dir, found.as_str())).find(|path| repo.join(path).is_file())));
+            }
+            _ => {}
+        }
+    }
+    out.retain(|path| repo.join(path).is_file());
+    out
+}
+
 /// The repository files a call read successfully.
-fn opened(session: &Session, at: usize, repo: &Repo) -> Vec<String> {
+pub fn opened(session: &Session, at: usize, repo: &Repo) -> Vec<String> {
     let EventKind::Call { name, input, .. } = &session.events[at].kind else { return Vec::new() };
     let cwd = session.cwd_at(at).cloned().unwrap_or_else(|| repo.to_path_buf());
     let mut out = Vec::new();
