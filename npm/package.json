@@ -1,7 +1,7 @@
 {
   "name": "trodden",
   "version": "0.0.0",
-  "description": "Finds the files coding agents wrongly expect in a codebase, and puts up signs to the real ones",
+  "description": "Gives every coding agent session what earlier ones found out, and a map of the files your project really needs",
   "license": "MIT",
   "homepage": "https://trodden.pzza.works",
   "repository": {

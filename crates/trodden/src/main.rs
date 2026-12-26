@@ -28,7 +28,7 @@ use repo::Repo;
 use survey::{Line, Survey};
 
 #[derive(Parser)]
-#[command(version, about = "Finds where coding agents look for things in your codebase, and where those things really are")]
+#[command(version, about = "Gives every coding agent session what earlier ones found out, and a map of the files your project really needs")]
 struct Cli {
     /// Look at this repository instead of the one the current folder belongs to.
     #[arg(long, global = true)]

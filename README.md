@@ -2,7 +2,7 @@
   <a href="https://trodden.pzza.works"><img src="https://trodden.pzza.works/banner.webp" alt="Trodden - paths wear where agents walk" width="100%" /></a>
 </p>
 
-<h3 align="center">Pave the paths your coding agents already walk.</h3>
+<h3 align="center">Every session starts where the last one stopped.</h3>
 
 <p align="center">
   <a href="https://crates.io/crates/trodden"><img src="https://img.shields.io/crates/v/trodden.svg" alt="Crates.io" /></a>
@@ -13,7 +13,21 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT" /></a>
 </p>
 
-Trodden is a Rust command line tool that reads the transcripts of your coding agents, finds the files they expect in your codebase and never find, and writes signs to the real ones. It works with the logs of Claude Code, Codex, OpenCode and 14 more agents.
+Trodden is a Rust command line tool that reads the transcripts of your coding agents and gives each new session what the earlier ones found out: what was asked, how it ended, and a map of the files that this project really needs. It works with the logs of Claude Code, Codex, OpenCode and 14 more agents.
+
+```text
+$ trodden map
+Map of this project, the files that earlier sessions needed most first. [...]
+README.md (328, 20k)
+crates/trodden/src/main.rs (259, 10k) trodden: the paths coding agents wear into a codebase.
+  Cli:29 Command:38 main:81 project:155 folder:170 [...]
+crates/trodden/src/survey.rs (663, 34k) Adds up misses across sessions into the lines agents keep walking.
+  Line:23 Survey:49 Stopped:65 Closed:74 count:79 [...]
+```
+
+Real output, shortened, from the [follow-up experiment](#results). Every new session and subagent gets this before it opens a file, together with the last answers. Then "OK, make it five, as discussed" is a request it can carry out.
+
+It also learns where agents get lost:
 
 ```text
 $ trodden survey
@@ -47,12 +61,20 @@ Real output, shortened, from the [shop experiment](#results). Four sessions look
 
 ## Why Trodden
 
-A coding agent arrives with a guess: authentication will be in `src/middleware/auth.js`. Yours is not. The read fails, the agent searches, and what it learned ends with the session. The next one makes the same guess.
+Every session begins with nothing. It lists the folders, searches for a word, opens six files to find the one that matters, and works out what yesterday's session had already worked out. Then it ends, and all of it is gone.
+
+It is not gone from your disk. The transcripts say which files each request needed and what the agent told you in the end. Trodden gives that to the next session as it starts.
+
+They also show the wrong turns. A coding agent arrives with a guess: authentication will be in `src/middleware/auth.js`. Yours is not. The read fails, the agent searches, and what it learned ends with the session. The next one makes the same guess.
 
 The failed calls are still in the transcripts. Trodden collects them and writes down where they should have led, in a block your agent reads before it guesses.
 
 ## Features
 
+- **Hands over the last answers.** A new session reads what earlier ones were asked, what they changed and what they told you, newest first. What does not fit is found with `trodden trail <words>`.
+- **Draws a map.** The files that sessions needed most, what each is for, and the line of every name in it. It is drawn anew from the code at each start, so the lines are right.
+- **Gives it to subagents too.** They start without any context, and spend more of their steps on looking around than anyone.
+- **Says how long a file is.** An agent that prints too much at once is shown almost none of it and reads everything again. With the sizes on the map it reads what it can see.
 - **Finds the misses.** Reads of files that do not exist and searches that return nothing.
 - **Learns wrong commands.** `npm start` fails because there is no such script, `npm run serve` works: when two sessions made the same correction, it becomes a sign. A test that fails because of the code teaches nothing.
 - **Groups them.** `src/services/payment.js`, `**/payment*` and `**/*payment*` are three ways of asking for one thing.
@@ -101,6 +123,8 @@ trodden init                      # or: trodden init --agent claude,codex
 Or keep the signs in a file yourself, in a repository your agents have worked in:
 
 ```bash
+trodden trail                     # what earlier sessions found out
+trodden map                       # the files they needed most
 trodden survey                    # the guesses agents keep making
 trodden pave                      # print the signs
 trodden pave --write NOTES.md     # write them into a file your agent loads
@@ -123,6 +147,8 @@ Running it again replaces only what is between the two markers. When there is no
 
 | Command | What it does |
 | --- | --- |
+| `trodden trail [words]` | Prints what earlier sessions were asked and how they ended, or only those that hold these words. `--top 5` shows at most five |
+| `trodden map` | Prints the map that agents get as they start |
 | `trodden survey` | Lists the wrong guesses and commands, the most walked first. `--min 3` leaves out guesses fewer sessions made, `--top 10` shows at most ten, `--json` prints JSON |
 | `trodden pave` | Prints the signs. `--write <file>` adds or refreshes them in a file |
 | `trodden check <file>` | Exits with 1 and names the signs that no longer hold, for example in CI |
@@ -145,7 +171,8 @@ Without a `.git`, nothing says where a project begins. There a sign counts as go
 
 `trodden init` finds Claude Code, Codex, OpenCode, Gemini, Qwen, Droid, CodeBuddy, Cursor and Copilot, and adds its hooks to their own settings. Your other hooks stay as they are, and running it again changes nothing.
 
-- **As a session starts**, the agent gets the signs that at least two earlier sessions agree on. They refresh themselves once a day, and nothing is written into your repository. In Claude Code, its subagents get up to five of them too.
+- **As a session starts**, the agent gets the last answers and the map. A session that goes on is not told its own words, unless its context was summarized. In Claude Code, its subagents get the map too.
+- **It also gets the signs** that at least two earlier sessions agree on. They refresh themselves once a day, and nothing is written into your repository. In Claude Code, its subagents get up to five of them.
 - **It also hears which commands are refused**, in Claude Code, when your settings have a rule for that. See [Refused commands](#refused-commands).
 - **After a wrong guess**, it reads where git saw the file go, what a function is called today, where earlier sessions ended up, or which files here carry the same name. After a wrong command, it reads what worked:
 
@@ -158,7 +185,7 @@ Without a `.git`, nothing says where a project begins. There a sign counts as go
 
 - **After a command that zsh stopped**, it reads once in a session that this command did not run. See [Stopped commands](#stopped-commands).
 
-If you ran `init` with an earlier version, run it again to add the hook for subagents.
+If you ran `init` with an earlier version, run it again: the last answers and the map for subagents each have a hook of their own.
 
 Codex asks you to trust new hooks: open `/hooks` there once. Restart OpenCode after `init`. Droid and CodeBuddy run no hook after a failed call, so there you get the signs at the start.
 
@@ -180,6 +207,14 @@ For an agent without a readable log, have it run `trodden hook --agent <name>` a
 3. **Group them.** `src/lib/Auth.ts`, `**/auth*` and `auth` are one question: where is auth? A name that every folder has, such as `README.md` or `package.json`, is asked about per folder. In a folder of several repositories, each has its own answers.
 4. **Find the landing.** The file git says it moved to, the file that answers by name, or else the one most of these sessions opened and few of the others did. A file everybody opens is a crossroads, not an answer.
 5. **Put up the signs.** `trodden pave` prints them, or keeps them up to date in a file you choose.
+
+### The trail and the map
+
+A request and the last thing the agent said about it are one entry. An answer of a few words, such as "Done.", is left out, and so is what looks like a password or a key. The newest answer is given almost whole, the ones before it shortened, and the rest by their request.
+
+For the map, every file counts by the number of requests that opened it, and more when they changed it. What git ignores and what a tool made is not on it. Names are read from the code as it is now, in Rust, TypeScript, JavaScript, Python, Go, Java, Kotlin, Swift, Ruby, PHP, C#, Scala, Dart and Elixir; files in other languages are listed without them.
+
+Both read each log once and then only what is new, so a start waits a few milliseconds. Nothing leaves your machine except to the agent you start.
 
 ### Commands
 
@@ -270,7 +305,18 @@ npm run serve is gone
 
 ## Results
 
-A small shop with unusual file names, and four questions that ask for files where other projects have them. Claude Code with Opus 5.6 answered each four times without Trodden and four times with its hooks:
+Six requests in two real Rust projects, to Claude Code with Opus 5.6: four that go on with what an earlier session had looked into, such as "OK, make it five, as discussed", and two that say everything anew. Each ran twice without Trodden and twice with it, in a fresh copy with the log of that earlier session:
+
+| | Without | With |
+| --- | --- | --- |
+| Tool calls for a request | 8.92 | 5.42 |
+| Seconds | 47 | 45 |
+| Cost | $0.54 | $0.46 |
+| Follow-ups it could not carry out | 3 of 8 | 0 of 8 |
+
+Without the earlier answer, it had to say that it does not know what should become five.
+
+The signs were measured on their own. A small shop with unusual file names, and four questions that ask for files where other projects have them. Claude Code with Opus 5.6 answered each four times without Trodden and four times with its hooks:
 
 | | Without | With |
 | --- | --- | --- |
