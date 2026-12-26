@@ -374,7 +374,7 @@ fn follow(session: &Session, at: usize, repo: &Repo, failed: &Order, fault: &Fau
     let mut bytes = first;
     for next in at + 1..session.events.len() {
         match &session.events[next].kind {
-            EventKind::User(_) | EventKind::Notice(_) | EventKind::Compaction => break,
+            EventKind::User(_) | EventKind::Notice(_) | EventKind::Compaction { .. } => break,
             EventKind::Call { .. } => {
                 if calls > WINDOW {
                     break;
