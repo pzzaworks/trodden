@@ -162,6 +162,25 @@ The signs are a few lines of Markdown, here from three sessions in a copy of the
 
 Running it again replaces only what is between the two markers. When there is nothing to write, the signs in the file stay, except those that no longer hold. Read the block before you commit it: if everybody settled for the wrong file, the sign will send others there.
 
+## As a plugin
+
+Instead of `trodden init`, you can add Trodden as a plugin. For Claude Code and Codex, [install](#installation) the program first, since the plugin runs it.
+
+```bash
+# Claude Code
+claude plugin marketplace add pzzaworks/trodden
+claude plugin install trodden@trodden
+
+# Codex, then trust the hooks once under /hooks
+codex plugin marketplace add pzzaworks/trodden
+codex plugin add trodden@trodden
+
+# OpenCode, which gets the program by itself
+opencode plugin add trodden
+```
+
+The plugin has the same hooks as `init`, and a skill that tells the agent when to ask `trodden`. Where both are set up, only the hooks of `init` answer, so nothing is told twice. [`plugin`](plugin) holds all of it.
+
 ## Commands
 
 | Command | What it does |

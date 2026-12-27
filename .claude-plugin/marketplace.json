@@ -1,0 +1,17 @@
+{
+  "name": "trodden",
+  "owner": {
+    "name": "Pzzaworks",
+    "url": "https://pzza.works"
+  },
+  "description": "Gives every coding agent session what earlier ones found out, and a map of the files your project really needs.",
+  "plugins": [
+    {
+      "name": "trodden",
+      "source": "./plugin",
+      "description": "Gives every coding agent session what earlier ones found out, and a map of the files your project really needs.",
+      "category": "development",
+      "homepage": "https://trodden.pzza.works"
+    }
+  ]
+}

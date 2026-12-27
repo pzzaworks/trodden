@@ -140,6 +140,9 @@ fn main() -> anyhow::Result<ExitCode> {
     if let Command::Nudge { agent, trail } = &cli.command {
         let mut payload = String::new();
         std::io::stdin().read_to_string(&mut payload)?;
+        if agent_sessions::setup::is_second("trodden") {
+            return Ok(ExitCode::SUCCESS);
+        }
         // The agent's work goes on whatever happens here.
         match signs::nudge(agent, &payload, *trail) {
             Ok(Some(answer)) => println!("{answer}"),

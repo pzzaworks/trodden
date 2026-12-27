@@ -1,0 +1,26 @@
+{
+  "name": "trodden",
+  "version": "0.5.5",
+  "description": "Gives every coding agent session what earlier ones found out, and a map of the files your project really needs.",
+  "author": {
+    "name": "Pzzaworks",
+    "url": "https://pzza.works"
+  },
+  "homepage": "https://trodden.pzza.works",
+  "repository": "https://github.com/pzzaworks/trodden",
+  "license": "MIT",
+  "keywords": [
+    "memory",
+    "context",
+    "sessions",
+    "codebase",
+    "hooks"
+  ],
+  "displayName": "Trodden",
+  "icon": "./assets/icon.png",
+  "network": {
+    "hosts": []
+  },
+  "documentationUrl": "https://trodden.pzza.works/guide",
+  "supportUrl": "https://github.com/pzzaworks/trodden/issues"
+}
