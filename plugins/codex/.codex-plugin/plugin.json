@@ -1,6 +1,6 @@
 {
   "name": "trodden",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "description": "Gives every coding agent session what earlier ones found out, and a map of the files your project really needs.",
   "author": {
     "name": "Pzzaworks",
@@ -17,7 +17,7 @@
     "hooks"
   ],
   "skills": "./skills/",
-  "hooks": "./hooks/codex.json",
+  "hooks": "./hooks/hooks.json",
   "interface": {
     "displayName": "Trodden",
     "shortDescription": "What earlier sessions found out",

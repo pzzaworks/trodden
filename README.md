@@ -164,7 +164,7 @@ Running it again replaces only what is between the two markers. When there is no
 
 ## As a plugin
 
-Instead of `trodden init`, you can add Trodden as a plugin. For Claude Code and Codex, [install](#installation) the program first, since the plugin runs it.
+With Trodden from Homebrew, npm or Cargo you need no marketplace: `trodden init` gives every agent on your machine the hooks and the skill. If you would rather have it as a plugin, [install](#installation) the program for Claude Code and Codex first, since the plugin runs it.
 
 ```bash
 # Claude Code
@@ -179,7 +179,7 @@ codex plugin add trodden@trodden
 opencode plugin add trodden
 ```
 
-The plugin has the same hooks as `init`, and a skill that tells the agent when to ask `trodden`. Where both are set up, only the hooks of `init` answer, so nothing is told twice. [`plugin`](plugin) holds all of it.
+A plugin has the same hooks and the same skill as `init`. Where both are set up, only the hooks of `init` answer, so nothing is told twice. [`plugins`](plugins) has a folder for each agent.
 
 ## Commands
 
@@ -191,7 +191,7 @@ The plugin has the same hooks as `init`, and a skill that tells the agent when t
 | `trodden survey` | Lists the wrong guesses and commands, the most walked first. `--min 3` leaves out guesses fewer sessions made, `--top 10` shows at most ten, `--json` prints JSON |
 | `trodden pave` | Prints the signs. `--write <file>` adds or refreshes them in a file |
 | `trodden check <file>` | Exits with 1 and names the signs that no longer hold, for example in CI |
-| `trodden init` | Adds the hooks to the agents on this machine. `--agent claude,codex` picks some, `--remove` takes them out again |
+| `trodden init` | Adds the hooks and the skill to the agents on this machine. `--agent claude,codex` picks some, `--remove` takes them out again |
 | `trodden nudge --agent <name>` | The hook that answers as a session starts and after a wrong guess or command |
 | `trodden hook --agent <name>` | Records a tool call, for agents without a readable log |
 
@@ -208,7 +208,7 @@ Without a `.git`, nothing says where a project begins. There a sign counts as go
 
 ### Set up your agents
 
-`trodden init` finds Claude Code, Codex, OpenCode, Gemini, Qwen, Droid, CodeBuddy, Cursor and Copilot, and adds its hooks to their own settings. Your other hooks stay as they are, and running it again changes nothing.
+`trodden init` finds Claude Code, Codex, OpenCode, Gemini, Qwen, Droid, CodeBuddy, Cursor and Copilot, and adds its hooks to their own settings. It also adds a skill that tells them when to ask. Your other hooks stay as they are, and running it again changes nothing.
 
 - **As a session starts**, the agent gets the last answers and the map, and is asked to mark what you decide together. It gets the request for these marks only where Trodden can read its log. A session that goes on is not told its own words, unless its context was summarized. In Claude Code, its subagents get the map too.
 - **It also gets the signs** that at least two earlier sessions agree on. They refresh themselves once a day, and nothing is written into your repository. Where there are many logs to read, the first session gets them with its first request, so that it can start sooner. In Claude Code, its subagents get up to five of them.

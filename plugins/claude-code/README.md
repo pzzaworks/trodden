@@ -1,4 +1,4 @@
-# Trodden
+# Trodden for Claude Code
 
 Gives every session what earlier ones found out in the same project: what was asked, changed and decided, and a map of the files that the work really needed. It reads the session logs that your agents already keep on your machine. The [results](https://trodden.pzza.works/research) come from measured sessions.
 
@@ -10,23 +10,14 @@ The plugin runs the `trodden` program, so install that first. On macOS or Linux:
 brew install pzzaworks/tap/trodden
 ```
 
-or, with Node.js 20 or newer, `npm install -g trodden`. Then add the plugin.
-
-In Claude Code:
+or, with Node.js 20 or newer, `npm install -g trodden`. With the program there, `trodden init` sets up every agent on your machine, and you need no plugin. To have it as a plugin instead:
 
 ```
 /plugin marketplace add pzzaworks/trodden
 /plugin install trodden@trodden
 ```
 
-In Codex:
-
-```bash
-codex plugin marketplace add pzzaworks/trodden
-codex plugin add trodden@trodden
-```
-
-Run `/hooks` in Codex once and trust the hooks. If you have already run `trodden init`, the plugin leaves the work to the hooks it made, so nothing runs twice.
+If you have already run `trodden init`, the plugin leaves the work to the hooks it made, so nothing runs twice.
 
 ## What it runs
 

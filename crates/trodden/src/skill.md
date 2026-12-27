@@ -13,4 +13,4 @@ Earlier sessions in this project left logs, and `trodden` reads them. Use plain 
 
 Start with one or two words, and add more when too much comes back. What you find was true when it was written, so check it against the code before you build on it. When it answers the user's question, say which day it is from.
 
-If the command is not found, tell the user that the plugin needs the program, and point to https://trodden.pzza.works/guide.
+If the command is not found, tell the user that this needs the program, and point to https://trodden.pzza.works/guide.

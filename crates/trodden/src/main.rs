@@ -134,7 +134,7 @@ fn main() -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if let Command::Init { agents, remove } = &cli.command {
-        agent_sessions::setup::init("trodden", agents, *remove, signs::wishes)?;
+        agent_sessions::setup::init("trodden", include_str!("skill.md"), agents, *remove, signs::wishes)?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Command::Nudge { agent, trail } = &cli.command {
