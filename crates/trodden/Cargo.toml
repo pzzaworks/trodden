@@ -18,6 +18,7 @@ agent-sessions = { package = "pzzaworks-agent-sessions", version = "0.5.2", path
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 ignore = "0.4.35"
+rayon = "1.12.0"
 regex = "1.13.2"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

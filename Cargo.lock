@@ -619,6 +619,7 @@ dependencies = [
  "clap",
  "ignore",
  "pzzaworks-agent-sessions",
+ "rayon",
  "regex",
  "serde",
  "serde_json",

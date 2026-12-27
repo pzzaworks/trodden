@@ -2,19 +2,20 @@
 //! ended with, and the files they went through on the way.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use agent_sessions::seek::{EMPTY, heard, stems};
+use agent_sessions::seek::{EMPTY, heard, plain, stems};
 use agent_sessions::words::{cut, hide, line, typed, visible};
 use agent_sessions::{EventKind, Session, pages};
+use rayon::prelude::*;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::git;
-use crate::miss::{changed, opened};
+use crate::miss::{changed, folders, opened};
 use crate::repo::Repo;
 
 /// Agents cut a longer note from a hook.
@@ -27,52 +28,87 @@ const ANSWERS: usize = 7_600;
 /// What may be added to one request, for one or two answers from long ago.
 const ASIDE: usize = 6_000;
 /// Two texts that share less than about two rare words are not about the same thing.
-const RELATED: f64 = 7.0;
+const RELATED: f64 = 8.0;
+/// What half as much of something still counts for: a line beside a better one, a talk in the project the request names.
+const HALF: f64 = 0.5;
 /// Unless the user says that there was a talk: then the closest one is meant.
 const REFERRED: f64 = 2.5;
 /// In a long past one rare word is worth that much alone. So a text also has to share
 /// two words with a request, and this much of all that the request is about.
 const COVERED: f64 = 0.25;
+/// Who points back means one of the talks, so this much will do.
+const NAMED_BACK: f64 = 0.1;
 /// In a young project every word is rare. It is weighed as if there had been this many requests.
 const YOUNG: usize = 30;
 /// How people point back at a talk. The words say that there was one, not what it was about.
 const BACK: &[&str] = &[
     "discu", "agree", "talke", "propo", "sugge", "plann", "settl", "decid", "worke", "earli", "previ", "befor", "yeste", "said", "menti",
-    "konus", "anlas", "dedig", "soyle", "planl", "oncek", "bespr", "verei", "gepla", "acord", "habla", "conve",
+    "konus", "anlas", "dedig", "dedik", "soyle", "planl", "oncek", "bespr", "verei", "gepla", "acord", "habla", "conve",
 ];
 /// How a user asks for the rest of something that was cut off.
 const REST: &[&str] = &["conti", "finis", "stopp", "resum", "unfin", "rest", "remai", "left", "devam", "yarim", "kaldi", "kalmi", "bitir", "kalan", "tamam", "weite", "ferti", "segui", "sigue", "reste", "repre", "fini"];
+/// How people ask how far something is.
+const STATUS: &[&str] = &["statu", "lates", "recen", "durum", "stand", "zulet", "ultim", "derni", "laats"];
+/// And where. Two words are enough then: "nerede kalmıştık?"
+const WHERE: &[&str] = &["where", "nered", "nerde", "donde", "onde", "dove", "waar"];
+/// What else keeps a talk going and says nothing about its subject.
+const SMALL: &[&str] = &[
+    "last", "today", "progr", "son", "dun", "bugun", "geste", "ayer", "sure", "good", "great", "nice", "fine", "right", "exact", "perfe", "super", "thank", "hey", "hello", "keep", "going", "ahead", "try", "long", "take", "ready", "soon", "wait", "still", "leave", "off", "doing", "everyt",
+    "evet", "hayir", "hadi", "haydi", "tabi", "tabii", "guzel", "aynen", "peki", "bekle", "bekli", "bitti", "biter", "bitec", "bitin", "halle", "yapar", "yapiy", "zaman", "haber", "ver", "vardi", "acaba", "degil", "yerde", "edeli", "edeyi", "edere", "etmey", "misin", "tesek", "sagol", "oyle", "hepsi", "olmal",
+    "gut", "danke", "genau", "klar", "gerne", "warte", "heute", "stehe", "geht",
+    "vale", "claro", "graci", "bueno", "sigam", "queda", "obrig", "merci", "accor", "parfa", "aujou", "grazi", "bene", "avant", "goed", "dank", "graag",
+];
+/// Words that a user puts into so large a part of all messages are a habit.
+const HABIT: f64 = 0.2;
+/// Words of a request that stand in one line of an answer say this much more than the same words all over it.
+const TOGETHER: f64 = 0.6;
 /// Single lines of other talks are told by the words they share with a request.
 const LINE: f64 = 4.5;
-const LINES: usize = 8;
 /// A plan is longer than the answer to a question.
 const PLAN: usize = 600;
-const PLANS_TOLD: usize = 20;
+/// So many talks are only named, with the line that fits best.
+const NAMED: usize = 5;
+const GIST: usize = 300;
 /// An answer below this says "Done." and no more.
 const TELLING: usize = 80;
 /// A request below this goes on with the one before it: "no, make it 50".
 const GOES_ON: usize = 30;
+/// So does one below this that has fewer words of its own than `OWN`.
+const SHORT: usize = 100;
+const OWN: usize = 3;
 /// Of work that was cut off, so many of the last things the agent said it was doing.
 const STEPS: usize = 6;
-/// So many answers to a request are looked for, and so many told with what came after them.
+/// So many answers to a request are looked for, and so many talks told with what came after them.
 const SEEDS: usize = 3;
-const TOLD: usize = 7;
+const TOLD: usize = 4;
+const TURNS: usize = 7;
 /// Two turns that share this much of what is special in them are about the same thing.
 const ALIKE: f64 = 0.16;
 /// What a file that only the two of them changed adds to that, and one of three turns a third of it.
 const FILE: f64 = 0.8;
 /// Of the files an answer names, so many are told to have changed since.
 const MOVED_ON: usize = 5;
+/// A talk belongs to a repository that took this much of its work.
+const PART: f64 = 0.2;
+/// What was last said about something this many days before the latest is no longer how it stands.
+const WEEK: usize = 7;
+/// A request belongs to the one whose talks hold this much of its words.
+const MOSTLY: f64 = 0.6;
 
 /// One request and how it ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Turn {
     pub at: String,
+    /// The request that the work was about.
     pub asked: String,
+    /// The last word of the user on it, when that was short and still says something.
+    pub then: String,
     pub said: String,
     pub changed: BTreeSet<String>,
     /// Where the work stood when the session ended before it was done. Empty for all other turns.
     pub left: String,
+    /// The repositories inside a folder of projects that it had to do with, and in how many calls.
+    pub places: BTreeMap<String, usize>,
 }
 
 /// A request while its session is read.
@@ -91,8 +127,8 @@ struct Open {
 }
 
 impl Open {
-    fn new(at: String, asked: String) -> Self {
-        let turn = Turn { at, asked, said: String::new(), changed: BTreeSet::new(), left: String::new() };
+    fn new(at: String, asked: String, then: String) -> Self {
+        let turn = Turn { at, asked, then, said: String::new(), changed: BTreeSet::new(), left: String::new(), places: BTreeMap::new() };
         Self { turn, seen: BTreeSet::new(), words: String::new(), answers: Vec::new(), steps: Vec::new(), list: Vec::new(), busy: true }
     }
 
@@ -159,20 +195,71 @@ pub struct Walked {
     visits: BTreeMap<String, (usize, usize)>,
 }
 
+/// Which repository inside a folder of projects a place belongs to. A session names the same few again and again.
+struct Owners<'a> {
+    repo: &'a Repo,
+    known: BTreeMap<PathBuf, String>,
+}
+
+impl Owners<'_> {
+    fn of(&mut self, place: &Path) -> Option<String> {
+        let repo = self.repo;
+        let owner = self.known.entry(place.to_path_buf()).or_insert_with(|| repo.owner(&place.to_string_lossy()));
+        (!owner.is_empty()).then(|| owner.clone())
+    }
+
+    /// The repositories one call had to do with, by its files, the folder it ran in and those its commands went to.
+    fn call<'f>(&mut self, files: impl Iterator<Item = &'f String>, (own, others): (Option<PathBuf>, Vec<PathBuf>)) -> BTreeSet<String> {
+        let mut out: BTreeSet<String> = files.filter_map(|file| self.of(Path::new(file).parent()?)).collect();
+        out.extend(others.iter().filter_map(|place| self.of(place)));
+        if out.is_empty() {
+            out.extend(own.and_then(|place| self.of(&place)));
+        }
+        out
+    }
+}
+
 /// Everything known about the way through one project.
 pub struct Trail {
     root: PathBuf,
     walked: Vec<Walked>,
 }
 
+/// The words of a text that say what it is about.
+fn telling(text: &str) -> BTreeSet<String> {
+    let mut out = stems(text);
+    out.retain(|word| ![EMPTY, BACK, REST, STATUS, WHERE, SMALL].iter().any(|list| list.contains(&word.as_str())));
+    out
+}
+
+/// What a user says in message after message, whatever it is about.
+fn habits(session: &Session) -> BTreeSet<String> {
+    let mut count: BTreeMap<String, usize> = BTreeMap::new();
+    let messages: Vec<_> = session.events.iter().filter_map(|event| if let EventKind::User(text) = &event.kind { Some(telling(&typed(text))) } else { None }).collect();
+    for word in messages.iter().flatten() {
+        *count.entry(word.clone()).or_default() += 1;
+    }
+    let most = messages.len().max(YOUNG) as f64 * HABIT;
+    count.into_iter().filter(|(_, count)| *count as f64 > most).map(|(word, _)| word).collect()
+}
+
 fn walked(session: &Session, repo: &Repo) -> Walked {
+    let habits = habits(session);
+    let mut owners = Owners { repo, known: BTreeMap::new() };
     let mut out = Walked { id: session.id.clone(), ..Walked::default() };
     let inside = session.cwd.as_deref().is_some_and(|cwd| repo.relative(cwd).is_some());
     let mut open: Option<Open> = None;
     // What the last request that stands for itself was about.
     let mut head = String::new();
+    let mut places = BTreeMap::new();
     let mut close = |open: Option<Open>, last: bool| {
-        let Some((turn, seen)) = open.map(|open| open.close(last)) else { return };
+        let Some((mut turn, seen)) = open.map(|open| open.close(last)) else { return };
+        // An answer without any work is about what was worked on before it.
+        if turn.places.is_empty() {
+            turn.places.clone_from(&places);
+        } else {
+            places.clone_from(&turn.places);
+        }
         for file in seen.iter().chain(&turn.changed).collect::<BTreeSet<_>>() {
             let visits = out.visits.entry(file.clone()).or_default();
             visits.0 += 1;
@@ -184,16 +271,22 @@ fn walked(session: &Session, repo: &Repo) -> Walked {
             out.turns.push(turn);
         }
     };
+    // The longest session decides how long the first start in a project takes, so its calls are looked at side by side.
+    let mut calls: Vec<_> = session.events.par_iter().enumerate().map(|(at, event)| matches!(event.kind, EventKind::Call { .. }).then(|| (opened(session, at, repo), changed(session, at, repo), folders(session, at, repo)))).collect();
     for (at, event) in session.events.iter().enumerate() {
         match &event.kind {
             EventKind::User(text) => {
                 close(open.take(), false);
                 let own = cut(&hide(&line(&typed(text))), 400);
-                let asked = if own.chars().count() < GOES_ON && !head.is_empty() { format!("{}, then: {own}", cut(&head, 300)) } else { own.clone() };
-                if own.chars().count() >= GOES_ON || head.is_empty() {
+                let words = telling(&own).difference(&habits).count();
+                let size = own.chars().count();
+                let goes_on = !head.is_empty() && (size < GOES_ON || size < SHORT && words < OWN);
+                let then = if goes_on && (words > 0 || own.contains(|c: char| c.is_ascii_digit())) { own.clone() } else { String::new() };
+                if !goes_on {
                     head = own;
                 }
-                open = Some(Open::new(event.at.clone().unwrap_or_default(), asked));
+                let asked = if head.is_empty() { "(only pasted text)".to_owned() } else { head.clone() };
+                open = Some(Open::new(event.at.clone().unwrap_or_default(), asked, then));
             }
             EventKind::Agent(text) => {
                 if let Some(open) = &mut open {
@@ -203,10 +296,13 @@ fn walked(session: &Session, repo: &Repo) -> Walked {
             }
             EventKind::Notice(_) => open.iter_mut().for_each(Open::waits),
             EventKind::Call { input, .. } => {
-                if let Some(open) = &mut open {
+                if let (Some(open), Some((seen, changed, folders))) = (&mut open, calls[at].take()) {
                     open.works(input);
-                    open.seen.extend(opened(session, at, repo));
-                    open.turn.changed.extend(changed(session, at, repo));
+                    for owner in owners.call(seen.iter().chain(&changed), folders) {
+                        *open.turn.places.entry(owner).or_default() += 1;
+                    }
+                    open.seen.extend(seen);
+                    open.turn.changed.extend(changed);
                 }
             }
             _ => {}
@@ -257,12 +353,15 @@ impl Trail {
 
     /// One turn in full, as far as `most` allows.
     pub fn whole(&self, turn: &Turn, most: usize) -> String {
-        self.told(turn, |text| cut(text, most))
+        heading(turn) + &self.told(turn, |text| cut(text, most))
     }
 
-    /// One turn, with its answer as short as `fit` makes it.
+    /// What stands below the heading of one turn, with its answer as short as `fit` makes it.
     fn told(&self, turn: &Turn, fit: impl Fn(&str) -> String) -> String {
-        let mut out = format!("## {}\nAsked: {}", turn.at.get(..16).unwrap_or(&turn.at).replace('T', " "), turn.asked);
+        let mut out = String::new();
+        if !turn.then.is_empty() {
+            out.push_str(&format!("\nThen: {}", turn.then));
+        }
         if !turn.changed.is_empty() {
             out.push_str(&format!("\nChanged: {}", turn.changed.iter().take(12).map(String::as_str).collect::<Vec<_>>().join(", ")));
         }
@@ -307,6 +406,10 @@ pub fn moment(turn: &Turn) -> String {
     turn.at.get(..19).unwrap_or(&turn.at).replace('T', " ")
 }
 
+fn heading(turn: &Turn) -> String {
+    format!("## {}\nAsked: {}", turn.at.get(..16).unwrap_or(&turn.at).replace('T', " "), turn.asked)
+}
+
 fn short(turn: &Turn) -> String {
     let changed: Vec<&str> = turn.changed.iter().take(3).map(String::as_str).collect();
     let changed = if changed.is_empty() { String::new() } else { format!(" ({})", changed.join(", ")) };
@@ -333,7 +436,9 @@ pub fn tell(trail: &Trail, own: &str) -> Option<String> {
     }
     let mut older = vec!["Before that (`trodden trail <words>` prints what they found):".to_owned()];
     left = left.saturating_sub(older[0].len() + 2);
-    for turn in rest {
+    // Work that took many messages is one line, and its last answer says how it ended.
+    let mut listed = HashSet::new();
+    for turn in rest.filter(|turn| listed.insert(&turn.asked)) {
         let text = short(turn);
         let size = text.chars().count() + 1;
         if size > left {
@@ -367,7 +472,9 @@ impl Words {
         for word in turn.said.lines().chain(turn.left.lines()).chain(turn.changed.iter().map(String::as_str)).flat_map(stems) {
             *said.entry(word).or_default() += 1.0;
         }
-        Self { asked: stems(&turn.asked), changed: turn.changed.clone(), said }
+        let mut asked = stems(&turn.asked);
+        asked.extend(stems(&turn.then));
+        Self { asked, changed: turn.changed.clone(), said }
     }
 
     fn holds(&self, word: &String) -> bool {
@@ -433,79 +540,180 @@ impl Shelf {
 struct Found<'a> {
     /// The turns about it, the oldest first, so that the last word on it comes last.
     near: Vec<&'a Turn>,
+    /// Others that are about it, best first.
+    more: Vec<&'a Turn>,
     /// When the user points back at a talk: the plans it may have been, best first.
     plans: Vec<&'a Turn>,
     /// The words by which a long answer is cut down to what matters here.
     words: BTreeMap<String, f64>,
-    /// Single lines of all other turns that speak of it, best first.
-    lines: Vec<(&'a Turn, &'a str)>,
+}
+
+/// The words of a text as they are written, in small letters without marks.
+fn spoken(text: &str) -> Vec<String> {
+    let small = |word: &str| word.chars().flat_map(char::to_lowercase).filter_map(plain).collect::<String>();
+    text.split(|sign: char| !sign.is_alphanumeric()).filter(|word| !word.is_empty()).map(small).collect()
+}
+
+/// The repositories that a text names, by their own folder or by one around them, and the words that do it.
+fn named<'a>(text: &str, owners: &BTreeSet<&'a str>) -> (BTreeSet<&'a str>, BTreeSet<String>) {
+    // A longer name may end as its language wants it. A short one has to stand alone.
+    let is = |word: &String, name: &str| word == name || name.chars().count() > 4 && word.starts_with(name);
+    let said = spoken(text);
+    let (mut found, mut words) = (BTreeSet::new(), BTreeSet::new());
+    let mut at = 0;
+    while at < said.len() {
+        // How much of the text a folder's name takes up here, in signs and in words: `shop-web` two, and written as one word one.
+        let fits = |folder: &str| {
+            let name = spoken(folder);
+            let (last, first) = name.split_last()?;
+            let apart = said[at..].len() >= name.len() && said[at..].iter().zip(first).all(|(word, name)| word == name) && is(&said[at + first.len()], last);
+            let whole = name.concat();
+            if apart { Some((whole.len(), name.len())) } else { is(&said[at], &whole).then_some((whole.len(), 1)) }
+        };
+        let here: Vec<((usize, usize), &str)> = owners.iter().filter_map(|owner| Some((owner.split('/').filter_map(fits).max()?, *owner))).collect();
+        let most = here.iter().map(|(size, _)| *size).max().unwrap_or_default();
+        found.extend(here.into_iter().filter(|(size, _)| *size == most).map(|(_, owner)| owner));
+        words.extend(said[at..at + most.1].iter().flat_map(|word| stems(word)));
+        at += most.1.max(1);
+    }
+    (found, words)
+}
+
+/// How much of a turn's work was in this repository.
+fn part(turn: &Turn, owner: &str) -> f64 {
+    turn.places.get(owner).map_or(0.0, |calls| *calls as f64 / turn.places.values().sum::<usize>() as f64)
+}
+
+/// The repository whose talks hold most of these words, when the words tell.
+fn home<'a>(shelf: &Shelf, turns: &[&Turn], owners: &BTreeSet<&'a str>, words: &BTreeMap<String, f64>) -> Option<&'a str> {
+    let placed: Vec<usize> = (0..turns.len()).filter(|at| !turns[*at].places.is_empty()).collect();
+    let share = |of: &[usize], owner: &str| of.iter().map(|at| part(turns[*at], owner)).sum::<f64>() / of.len().max(1) as f64;
+    let holders: Vec<(f64, Vec<usize>)> = words.iter().map(|(word, worth)| (*worth, placed.iter().copied().filter(|at| shelf.words[*at].holds(word)).collect())).collect();
+    let whole: f64 = holders.iter().map(|(worth, _)| worth).sum();
+    let score = |owner: &str| holders.iter().map(|(worth, of)| worth * share(of, owner)).sum::<f64>() / whole.max(1e-9);
+    let (best, owner) = owners.iter().map(|owner| (score(owner), *owner)).max_by(|a, b| a.0.total_cmp(&b.0))?;
+    // One that takes most of all work anyway holds most of every word.
+    (best >= MOSTLY && best > 1.5 * share(&placed, owner)).then_some(owner)
 }
 
 /// The answers of earlier sessions that are about what the user asks now, and
 /// what was said about the same thing after them.
 fn about<'a>(turns: &'a [&'a Turn], asked: &str) -> Found<'a> {
-    let mut request = stems(asked);
+    let request = stems(asked);
+    let any = |list: &[&str]| request.iter().any(|word| list.contains(&word.as_str()));
+    let (referred, rest, status) = (any(BACK), any(REST), any(STATUS));
+    let asks_where = any(WHERE) && (referred || rest || status || any(&["were", "leave"]));
+    let asks = status || asks_where;
     // "OK, go on" is about whatever came before it.
-    if request.len() < 3 {
+    if request.len() < 3 && !asks_where {
         return Found::default();
     }
+    let owners: BTreeSet<&str> = turns.iter().flat_map(|turn| turn.places.keys()).map(String::as_str).collect();
+    let (mut mine, names) = named(asked, &owners);
+    if telling(asked).is_subset(&names) && (referred || rest || asks) {
+        return latest(turns, &mine);
+    }
     let shelf = Shelf::new(turns);
-    let all = request.len();
-    request.retain(|word| !BACK.contains(&word.as_str()));
-    let referred = request.len() < all;
-    let rest = request.iter().any(|word| REST.contains(&word.as_str()));
     let least = if referred || rest { REFERRED } else { RELATED };
-    let mut words: BTreeMap<String, f64> = request.into_iter().map(|word| (shelf.worth(&word), word)).filter(|(worth, _)| *worth > 0.0).map(|(worth, word)| (word, worth)).collect();
-    let value = |at: usize| words.iter().map(|(word, worth)| worth * shelf.words[at].share(word)).sum::<f64>();
+    let mut words: BTreeMap<String, f64> = request.into_iter().filter(|word| !names.contains(word) && !BACK.contains(&word.as_str())).map(|word| (shelf.worth(&word), word)).filter(|(worth, _)| *worth > 0.0).map(|(worth, word)| (word, worth)).collect();
+    if mine.is_empty() && owners.len() > 1 {
+        mine.extend(home(&shelf, turns, &owners, &words));
+    }
+    // A talk is about a project when it worked there, and to some degree when it speaks of it.
+    let name: f64 = names.iter().map(|word| shelf.worth(word)).sum();
+    let worked = |at: usize| mine.iter().any(|owner| part(turns[at], owner) >= PART);
+    let speaks = |at: usize| if names.iter().all(|word| shelf.words[at].holds(word)) { names.iter().map(|word| shelf.worth(word) * shelf.words[at].share(word).min(1.0)).sum() } else { 0.0 };
+    let bonus: Vec<f64> = (0..turns.len()).map(|at| if worked(at) { name } else { speaks(at) }).collect();
+    let whole: f64 = words.values().sum();
+    // Who points back means one of the talks, so one word of it may do.
+    let enough = |hit: &[f64]| (referred || rest || hit.len() > 1) && hit.iter().sum::<f64>() >= whole * if referred || rest { NAMED_BACK } else { COVERED };
+    let line_of = |at: usize| {
+        let fits = |text: &str| {
+            let held = stems(text);
+            let hit: Vec<f64> = held.iter().filter_map(|word| words.get(word)).copied().collect();
+            let named = if !names.is_empty() && names.is_subset(&held) { name } else { 0.0 };
+            enough(&hit).then(|| (hit.iter().sum::<f64>() + named, named > 0.0)).filter(|(value, _)| *value > 0.0)
+        };
+        turns[at].said.lines().filter_map(fits).max_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    let best: Vec<(f64, bool)> = (0..turns.len()).map(|at| line_of(at).unwrap_or_default()).collect();
+    // One line with the project and the subject in it is about both, wherever the work was.
+    let near_to: Vec<usize> = (0..turns.len()).map(|at| if worked(at) || best[at].1 || !names.is_empty() && names.is_subset(&shelf.words[at].asked) { 2 } else { usize::from(bonus[at] > 0.0) }).collect();
+    let value = |at: usize| best[at].0 * TOGETHER + words.iter().map(|(word, worth)| worth * shelf.words[at].share(word)).sum::<f64>() + bonus[at];
     let likely = |turn: &Turn| match turn.left.is_empty() {
-        false if rest => 3.0,
+        // Work that was cut off is what somebody means who wants the rest of it.
+        false if rest && !asks => 3.0,
         true if !(referred && is_plan(turn)) => 1.0,
         _ => 1.4,
     };
-    let whole: f64 = words.values().sum();
-    // Who points back means one of the talks, however little the words tell.
-    let enough = |hit: &[f64]| referred || rest || hit.len() > 1 && hit.iter().sum::<f64>() >= whole * COVERED;
     let held = |at: usize| words.iter().filter(|(word, _)| shelf.words[at].holds(word)).map(|(_, worth)| *worth).collect::<Vec<_>>();
     let mut found: Vec<(f64, usize)> = (0..turns.len()).filter(|at| enough(&held(*at))).map(|at| (value(at) * likely(turns[at]), at)).collect();
+    // Talks about other projects count only when this one has none, and who names it says where to look, so less will do there.
+    let there = if names.is_empty() { least } else { least * HALF };
+    let closest = found.iter().filter(|(value, at)| *value >= if near_to[*at] == 2 { there } else { least }).map(|(_, at)| near_to[*at]).max().unwrap_or(0);
+    let least = if closest == 2 { there } else { least };
+    let ours = |at: &usize| near_to[*at] >= closest;
+    found.retain(|(_, at)| ours(at));
     // The sort keeps the newest first among equals.
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
     let least = least.max(found.first().map_or(0.0, |best| best.0) * 0.6);
     let plans = found.iter().map(|(_, at)| turns[*at]).filter(|turn| referred && is_plan(turn)).collect();
-    let mut near: Vec<usize> = found.iter().take_while(|(value, _)| *value >= least).take(SEEDS).map(|(_, at)| *at).collect();
+    let good = found.iter().take_while(|(value, _)| *value >= least).count();
+    if asks {
+        // Of all that is about it, the latest says how far it is. `turns` begins with the newest.
+        found[..good].sort_by_key(|(_, at)| *at);
+    }
+    let last = found.first().map_or(0, |(_, at)| day(turns[*at]));
+    let current = |at: &usize| !asks || day(turns[*at]) + WEEK >= last;
+    let near: Vec<usize> = found[..good].iter().filter(|(_, at)| current(at)).take(SEEDS).map(|(_, at)| *at).collect();
     // A decision is often changed in other words than it was made in, but the two are about the same.
     let mut later: Vec<(f64, usize)> = Vec::new();
     // A line that fits very well stands for its turn here.
-    for seed in near.iter().copied().chain(found.iter().filter(|(value, at)| *value >= least * 0.5 && !near.contains(at)).take(SEEDS - near.len()).map(|(_, at)| *at)) {
-        let after = (0..turns.len()).filter(|at| turns[*at].at > turns[seed].at && !near.contains(at));
+    for seed in near.iter().copied().chain(found.iter().filter(|(value, at)| *value >= least * HALF && !near.contains(at) && current(at)).take(SEEDS - near.len()).map(|(_, at)| *at)) {
+        let after = (0..turns.len()).filter(|at| turns[*at].at > turns[seed].at && !near.contains(at) && ours(at));
         later.extend(after.map(|at| (shelf.alike(seed, at), at)).filter(|(alike, _)| *alike >= ALIKE));
     }
     later.sort_by(|a, b| b.0.total_cmp(&a.0));
-    for (_, at) in later {
-        if near.len() < TOLD && !near.contains(&at) {
-            near.push(at);
-        }
-    }
+    let mut known: BTreeSet<usize> = near.iter().copied().collect();
+    let group = near.iter().copied().chain(later.iter().map(|(_, at)| *at).filter(|at| known.insert(*at))).take(TURNS);
+    // Requests that went on with one another are one talk.
+    let mut talks: BTreeSet<&str> = BTreeSet::new();
+    let (mut near, more): (Vec<usize>, Vec<usize>) = group.partition(|at| {
+        let asked = turns[*at].asked.as_str();
+        talks.contains(asked) || talks.len() < TOLD && talks.insert(asked)
+    });
     near.sort_by(|a, b| turns[*a].at.cmp(&turns[*b].at));
-    let mut lines: Vec<(f64, &Turn, &str)> = Vec::new();
-    for (at, turn) in turns.iter().enumerate().filter(|(at, _)| !near.contains(at)) {
-        // A line rarely names what its whole answer is about.
-        let around: f64 = words.iter().filter(|(word, _)| shelf.words[at].asked.contains(*word)).map(|(_, worth)| worth * 0.5).sum();
-        for text in turn.said.lines().map(str::trim).filter(|text| text.chars().count() > 20) {
-            let hit: Vec<f64> = stems(text).iter().filter_map(|word| words.get(word)).copied().collect();
-            let own: f64 = hit.iter().sum();
-            if own > 0.0 && own + around >= LINE && enough(&hit) {
-                lines.push((own + around, turn, text));
-            }
-        }
-    }
+    // A line rarely names what its whole answer is about.
+    let around = |at: usize| words.iter().filter(|(word, _)| shelf.words[at].asked.contains(*word)).map(|(_, worth)| worth * 0.5).sum::<f64>();
+    let mut lines: Vec<(f64, usize)> = (0..turns.len()).filter(|at| !near.contains(at) && ours(at)).filter(|at| best[*at].0 > 0.0).map(|at| (best[at].0 + around(at), at)).filter(|(value, _)| *value >= LINE).collect();
     lines.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let lines = lines.into_iter().take(LINES).map(|(_, turn, text)| (turn, text)).collect();
+    // Beside one that fits well, one that fits half as well is only noise.
+    let weak = lines.first().map_or(0.0, |best| best.0) * HALF;
+    lines.retain(|(value, _)| *value >= weak);
+    let others = more.into_iter().chain(found[..good].iter().chain(&lines).map(|(_, at)| *at));
+    let mut known: BTreeSet<usize> = near.iter().copied().collect();
+    let more = others.filter(|at| known.insert(*at)).map(|at| turns[at]).collect();
     // What the found questions ask about is what matters in their answers.
     for word in near.iter().flat_map(|at| &shelf.words[*at].asked) {
         let worth = shelf.worth(word) * 0.5;
         words.entry(word.clone()).and_modify(|own| *own = own.max(worth)).or_insert(worth);
     }
-    Found { near: near.into_iter().map(|at| turns[at]).collect(), plans, words, lines }
+    Found { near: near.into_iter().map(|at| turns[at]).collect(), more, plans, words }
+}
+
+/// The day of a turn as a number. Months count as equally long, which is close enough to tell weeks apart.
+fn day(turn: &Turn) -> usize {
+    turn.at.get(..10).unwrap_or_default().split('-').zip([372, 31, 1]).filter_map(|(part, days)| Some(part.parse::<usize>().ok()? * days)).sum()
+}
+
+/// The last pieces of work, for a request that names none.
+fn latest<'a>(turns: &'a [&'a Turn], mine: &BTreeSet<&str>) -> Found<'a> {
+    let mut known = HashSet::new();
+    let ours = |turn: &&&Turn| mine.is_empty() || mine.iter().any(|owner| part(turn, owner) >= PART);
+    let mut works = turns.iter().filter(ours).filter(|turn| known.insert(&turn.asked)).copied();
+    let mut near: Vec<&Turn> = works.by_ref().take(SEEDS).collect();
+    near.reverse();
+    Found { near, more: works.take(NAMED).collect(), ..Found::default() }
 }
 
 /// A long answer without the parts that have the least to do with these words.
@@ -545,54 +753,79 @@ fn excerpt(text: &str, words: &BTreeMap<String, f64>, most: usize) -> String {
     out.trim_end().to_owned()
 }
 
+/// The lines of an answer that have the most to do with these words, as one, and only what this session has not heard.
+fn gist(text: &str, words: &BTreeMap<String, f64>, log: &str) -> String {
+    let worth = |line: &str| stems(line).iter().filter_map(|word| words.get(word)).sum::<f64>();
+    let lines = text.lines().map(str::trim).filter(|line| line.chars().count() > 20 && !heard(log, &line.chars().take(120).collect::<String>()));
+    let mut lines: Vec<(f64, &str)> = lines.map(|line| (worth(line), line)).filter(|(worth, _)| *worth > 0.0).collect();
+    lines.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out = String::new();
+    for (_, line) in lines {
+        if out.is_empty() {
+            out = cut(line, GIST);
+        } else if out.chars().count() + line.chars().count() + 5 <= GIST {
+            out.push_str(&format!(" […] {line}"));
+        }
+    }
+    out
+}
+
 /// What goes with a request: how earlier talks about it ended. `log` holds what
 /// this session has already heard, and `own` is its name.
 pub fn recall(trail: &Trail, own: &str, asked: &str, log: &str) -> Option<String> {
     const HEAD: &str = "Earlier sessions in this project were about what the user asks now. This is how they ended, word for word, the oldest first. The user may refer to it without saying so. Build on it instead of finding it out again. Where two of them differ, the later one holds; lines may have moved since.";
+    const MORE: &str = "Shorter, what else was said about it. A day and time prints the whole answer, as in";
     const PLANS: &str = "The user points back at a talk, perhaps in other words than were used then. These also ended in a plan and changed no file. If one of them is meant, print it with its day and time, as in";
     let turns = trail.turns(own);
     let asked = line(&typed(asked));
     let found = about(&turns, &asked);
     // The start of an answer shows whether it was told, whole or cut.
     let begun = |turn: &Turn| heard(log, &(if turn.said.is_empty() { &turn.left } else { &turn.said }).chars().take(120).collect::<String>());
-    let told = |turn: &Turn| turn.asked == asked || begun(turn) && turn.said.chars().count() <= OLDER;
+    let told = |turn: &Turn| turn.asked == asked || turn.then == asked || begun(turn) && (turn.said.chars().count() <= OLDER || heard(log, &turn.said));
     let near: Vec<&Turn> = found.near.into_iter().filter(|turn| !told(turn)).collect();
-    let mut lines: BTreeMap<&str, (&Turn, Vec<&str>)> = BTreeMap::new();
-    for (turn, text) in found.lines {
-        if !told(turn) && !heard(log, &text.chars().take(120).collect::<String>()) {
-            lines.entry(&turn.at).or_insert((turn, Vec::new())).1.push(text);
-        }
-    }
-    let mut parts: Vec<(&str, String)> = lines.into_iter().map(|(at, (turn, texts))| (at, format!("## {}\nAsked: {}\nFrom the answer: {}", moment(turn), cut(&turn.asked, 100), texts.iter().map(|text| cut(text, 300)).collect::<Vec<_>>().join("\n")))).collect();
+    let mut parts: Vec<(&Turn, String)> = Vec::new();
+    let mut known: HashSet<String> = HashSet::new();
     let mut left = ASIDE - HEAD.chars().count();
     // The newest is what holds, so it is cut last.
     for (at, turn) in near.iter().rev().enumerate() {
         let text = trail.told(turn, |said| excerpt(said, &found.words, (left / (near.len() - at)).max(500)));
-        let size = text.chars().count() + 2;
+        let size = heading(turn).chars().count() + text.chars().count() + 2;
         if size > left {
             break;
         }
         left -= size;
-        parts.push((&turn.at, text));
+        known.insert(turn.at.clone());
+        parts.push((turn, text));
     }
-    parts.sort_by_key(|(at, _)| *at);
     let mut out = Vec::new();
     if !parts.is_empty() {
         out.push(HEAD.to_owned());
-        out.extend(parts.into_iter().map(|(_, text)| text));
     }
-    let plans: Vec<&Turn> = found.plans.into_iter().filter(|turn| !near.iter().any(|other| other.at == turn.at) && !told(turn) && !begun(turn)).take(PLANS_TOLD).collect();
-    if let Some(first) = plans.first() {
-        let list = plans.iter().map(|turn| format!("- {}: {}", moment(turn), cut(&turn.asked, 110))).collect::<Vec<_>>().join("\n");
-        out.push(format!("{PLANS} `trodden trail {}`:\n{list}", moment(first)));
+    let mut before = "";
+    for (turn, text) in parts.into_iter().rev() {
+        // Requests that went on with one another are one talk under one heading.
+        let head = if turn.asked == before { format!("Later in this talk, {}", moment(turn)) } else { heading(turn) };
+        out.push(head + &text);
+        before = &turn.asked;
     }
+    let mut list = |head: &str, turns: Vec<&Turn>, most: usize| {
+        // What was told in part may still have a line that was not.
+        let rows = turns.into_iter().filter(|turn| !told(turn)).map(|turn| (turn, gist(&turn.said, &found.words, log))).filter(|(turn, gist)| !(gist.is_empty() && begun(turn)) && known.insert(turn.at.clone()));
+        let rows: Vec<(&Turn, String)> = rows.take(most).collect();
+        if let Some((first, _)) = rows.first() {
+            let row = |(turn, gist): &(&Turn, String)| format!("- {}: {}{}{gist}", moment(turn), cut(&turn.asked, 110), if gist.is_empty() { "" } else { " => " });
+            out.push(format!("{head} `trodden trail {}`:\n{}", moment(first), rows.iter().map(row).collect::<Vec<_>>().join("\n")));
+        }
+        rows.len()
+    };
+    // What did not fit comes first.
+    let named = list(MORE, near.iter().rev().copied().chain(found.more).collect(), NAMED);
+    list(PLANS, found.plans, NAMED - named);
     (!out.is_empty()).then(|| out.join("\n\n"))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use agent_sessions::Event;
     use serde_json::json;
 
@@ -671,7 +904,131 @@ mod tests {
     #[test]
     fn a_short_answer_of_the_user_goes_on_with_the_request_before_it() {
         let turns = read(&[">How long should we hold a reserved seat?", &"Fifteen minutes would do. ".repeat(5), ">no, make it 20", &"A seat is held for 20 minutes now. ".repeat(4)]);
-        assert_eq!(turns[1].asked, "How long should we hold a reserved seat?, then: no, make it 20");
+        assert_eq!((turns[1].asked.as_str(), turns[1].then.as_str()), ("How long should we hold a reserved seat?", "no, make it 20"));
+    }
+
+    #[test]
+    fn a_talk_is_headed_by_what_it_was_about() {
+        let done = |what: &str| format!("{what} {}", "It has a test, and the page shows it. ".repeat(4));
+        let turns = read(&[">Show the opening hours on the front page, and mark the day it is today", "*src/hours.rs", &done("The hours are there."), ">ok super", &done("Good."), ">when will it all be ready, it has been hours", &done("In ten minutes."), ">tamam knk ne zaman biter her sey", &done("Birazdan."), ">Now let people order a table for a birthday", &done("They can.")]);
+        let heads: Vec<(&str, &str)> = turns.iter().map(|turn| (turn.asked.as_str(), turn.then.as_str())).collect();
+        let hours = "Show the opening hours on the front page, and mark the day it is today";
+        assert_eq!(heads[..2], [(hours, ""), (hours, "")], "what says nothing is left out");
+        assert!(heads[2..4].iter().all(|(asked, _)| *asked == hours) && heads[4].0.starts_with("Now let people"), "{heads:?}");
+        let said = recall(&trail(turns), "", "The opening hours on the front page are wrong on holidays", "").unwrap();
+        assert!(said.matches("Asked: Show the opening hours").count() == 1 && said.contains("\n\nLater in this talk, 2026-12-01 10:04:00\n"), "one talk has one heading: {said}");
+    }
+
+    #[test]
+    fn where_we_were_is_the_latest_work() {
+        let mut turns: Vec<Turn> = (1..=20).map(|day| turn(day, &format!("Where do we show box{day}, and did we leave room for it?"), &format!("Box{day} is on the left. {}", "We left room where we could. ".repeat(6)))).collect();
+        turns.push(Turn { left: "The session ended before this was done. Its last steps:\n- Four of nine mails are moved.".into(), changed: BTreeSet::from(["src/mail.rs".into()]), ..turn(27, "Move the mails to the new frame", "") });
+        turns.push(turn(28, "Print the menu as a poster", &"The poster has two columns. ".repeat(5)));
+        let trail = trail(turns);
+        for asked in ["where did we leave off?", "nerede kalmıştık?", "en son ne yapıyorduk, kaldığımız yerden devam edelim", "Wo stehen wir, wie ist der Status?"] {
+            let said = recall(&trail, "", asked, "").unwrap_or_else(|| panic!("nothing for {asked}"));
+            assert!(said.find("Four of nine").unwrap() < said.find("two columns").unwrap() && said.matches("\n## ").count() == SEEDS && !said.contains("box12,"), "{asked}: {said}");
+        }
+        assert_eq!(recall(&trail, "", "ok, devam et", ""), None, "that is about this session");
+    }
+
+    #[test]
+    fn how_far_something_is_says_its_latest_talk() {
+        let mut turns: Vec<Turn> = (1..=24).map(|day| turn(day, &format!("Rename box {day} on the page"), &format!("Box {day} has its new name. {}", "It was easy. ".repeat(8)))).collect();
+        turns.push(turn(2, "How would you do the parking map for visitors?", &"The parking map for visitors is a picture with numbers. ".repeat(4)));
+        turns.push(turn(26, "Draw the parking map", &"The parking map shows 40 of 60 places now. ".repeat(4)));
+        let said = recall(&trail(turns), "", "what is the status of the parking map, where did we stop?", "").unwrap();
+        assert!(said.contains("40 of 60") && !said.contains("## 2026-12-02") && said.contains("- 2026-12-02 10:00:00: How would you do the parking map") && !said.contains("Rename box"), "{said}");
+    }
+
+    #[test]
+    fn a_few_talks_are_told_and_a_few_more_named() {
+        let what = |day: usize| if day.is_multiple_of(2) { "coupon export" } else { "front page" };
+        let turns = (1..=28).map(|day| turn(day, &format!("Change the {}, part{day}", what(day)), &format!("Part{day} of the {} writes its own file. {}", what(day), "It is fast. ".repeat(10)))).collect();
+        let said = recall(&trail(turns), "", "Do what we said about the coupon export for each shop", "").unwrap();
+        assert_eq!((said.matches("\n## ").count(), said.matches("\n- 2026").count()), (TOLD, NAMED), "{said}");
+        assert!(said.contains("prints the whole answer, as in `trodden trail 2026-12-"), "{said}");
+    }
+
+    /// A folder with several projects, and what was done in each.
+    fn projects() -> Vec<Turn> {
+        let work = |day: usize, places: &[(&str, usize)], asked: &str, said: &str| Turn { places: places.iter().map(|(place, calls)| ((*place).to_owned(), *calls)).collect(), changed: BTreeSet::new(), ..turn(day, asked, &format!("{said} {}", "It is tested. ".repeat(6))) };
+        let mut turns = vec![
+            work(3, &[("lumen/lumen-web", 9)], "Make the banner on the front page smaller", "The banner is 300 pixels high now."),
+            work(9, &[("harbor", 7), ("lumen/lumen-web", 1)], "Make the banner on the front page smaller there too", "The banner is 200 pixels high now, and the front page loads faster."),
+            work(11, &[("lumen/lumen-web", 5)], "The price list opens an hour late", "The price list opens in time now. The flag of Harbor on its page is blue."),
+            work(12, &[("harbor", 5)], "The tide table is an hour off", "The tide table knows summer time now."),
+        ];
+        turns.extend((13..=28).map(|day| work(day, &[(["lumen/lumen", "harbor", "api"][day % 3], 4)], &format!("Rename box{day}"), "It has a new name.")));
+        turns
+    }
+
+    #[test]
+    fn a_request_that_names_a_project_gets_its_talks() {
+        let trail = trail(projects());
+        let ask = |asked: &str| recall(&trail, "", asked, "").unwrap_or_default();
+        let said = ask("The banner on the front page of lumen-web is too small now");
+        assert!(said.contains("300 pixels") && !said.contains("200 pixels"), "{said}");
+        let said = ask("harbor'ın front page banner'ı çok küçük");
+        assert!(said.contains("200 pixels") && !said.contains("300 pixels"), "{said}");
+        let said = ask("The front page of Harbor needs the banner that has 300 pixels");
+        assert!(said.contains("200 pixels"), "{said}");
+        let said = ask("where did we leave off with lumen?");
+        assert!(said.contains("Rename box27") && !said.contains("Rename box28"), "{said}");
+        let said = ask("Is there a tide table in lumen, one that knows summer time?");
+        assert!(said.contains("summer time now"), "nothing better matches: {said}");
+    }
+
+    #[test]
+    fn a_line_about_a_project_counts_wherever_the_work_was() {
+        let mut turns = projects();
+        turns.push(Turn { places: BTreeMap::from([("harbor".to_owned(), 5)]), ..turn(12, "Put the flag on the page", &"The flag is on the page, at the top of it. ".repeat(3)) });
+        let said = recall(&trail(turns), "", "Which colour did the flag of Harbor get on the page?", "").unwrap();
+        assert!(said.contains("Put the flag") && said.contains("is blue"), "{said}");
+    }
+
+    #[test]
+    fn a_request_belongs_to_the_project_whose_talks_hold_its_words() {
+        let mut turns = projects();
+        for (day, place, asked, said) in [(10, "lumen/lumen", "The opening table is an hour off", "The opening table is an hour off in summer because of the server. "), (12, "harbor", "Print the tide table", "The tide table has a line for each hour of a summer day. ")] {
+            turns.push(Turn { places: BTreeMap::from([(place.to_owned(), 5)]), ..turn(day, asked, &said.repeat(3)) });
+        }
+        let said = recall(&trail(turns), "", "The tide table is an hour off again since summer time began", "").unwrap();
+        assert!(said.contains("The tide table knows") && !said.contains("opening table"), "{said}");
+    }
+
+    #[test]
+    fn a_name_is_found_as_it_is_written() {
+        let owners = BTreeSet::from(["lumen/lumen", "lumen/lumen-web", "harbor", "api"]);
+        let found = |text: &str| named(text, &owners).0.into_iter().collect::<Vec<_>>();
+        assert_eq!(found("Lumen's banner"), ["lumen/lumen", "lumen/lumen-web"], "both lie in a folder of that name");
+        assert_eq!((found("lumen web'deki yazı"), found("lumenweb is slow")), (vec!["lumen/lumen-web"], vec!["lumen/lumen-web"]));
+        assert_eq!((found("harborda ne var"), found("the apiary")), (vec!["harbor"], vec![]));
+    }
+
+    #[test]
+    fn a_talk_belongs_to_the_repositories_it_touched() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for file in ["harbor/.git/HEAD", "harbor/src/a.rs", "lumen/web/.git/HEAD", "lumen/web/b.ts", "notes.md"] {
+            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            std::fs::write(root.join(file), "x").unwrap();
+        }
+        let event = |kind: EventKind| Event { cwd: None, at: Some("2026-12-01T10:00:00Z".into()), kind };
+        let user = |text: &str| event(EventKind::User(text.into()));
+        let done = || event(EventKind::Agent("It is done, and the tests are green again after the change that was made. All of it is written down.".into()));
+        let call = |name: &str, input: Value| event(EventKind::Call { id: "c".into(), name: name.into(), input });
+        let run = |command: &str| call("Bash", json!({ "command": command }));
+        let events = vec![
+            user("Look at the file in the harbor and mend it"), call("Read", json!({ "file_path": root.join("harbor/src/a.rs") })), run("git -C lumen/web log -3"), run("cd harbor && cargo test"), done(),
+            user("And what does that mean for the people who use it?"), done(),
+            user("Now the notes in the folder above, please"), call("Read", json!({ "file_path": root.join("notes.md") })), run("cd lumen/web && npm test"), done(),
+        ];
+        let session = Session { agent: "claude".into(), id: "s".into(), cwd: Some(root.clone()), sidechain: false, conversation: None, events };
+        let turns = walked(&session, &Repo::open(&root)).turns;
+        let places = |at: usize| turns[at].places.iter().map(|(place, calls)| (place.as_str(), *calls)).collect::<Vec<_>>();
+        assert_eq!(places(0), [("harbor", 2), ("lumen/web", 1)]);
+        assert_eq!((places(1), places(2)), (places(0), vec![("lumen/web", 1)]), "an answer without work goes on with what was before it");
     }
 
     #[test]
@@ -698,8 +1055,8 @@ mod tests {
     fn a_single_line_is_told_without_the_rest_of_its_answer() {
         let mut turns: Vec<Turn> = (2..=28).map(|day| turn(day, &format!("Rename box {day}"), &format!("Box {day} has its new name. {}", "It was easy. ".repeat(8)))).collect();
         turns.push(turn(1, "Log people in with a code", &format!("{}\nThe session lives in a cookie `shop_sid` for 30 days.\n{}", "The code has six digits. ".repeat(20), "Five wrong codes lock it. ".repeat(20))));
-        let said = recall(&trail(turns), "", "The privacy page needs a list of our cookies, and how long a session lives", "{}").unwrap();
-        assert!(said.contains("From the answer: The session lives in a cookie `shop_sid` for 30 days.") && !said.contains("Five wrong codes"), "{said}");
+        let said = recall(&trail(turns), "", "The privacy page needs a list of our cookies, and what a session is", "{}").unwrap();
+        assert!(said.contains(": Log people in with a code => The session lives in a cookie `shop_sid` for 30 days.") && !said.contains("Five wrong codes"), "{said}");
     }
 
     #[test]
@@ -710,7 +1067,7 @@ mod tests {
     }
 
     fn turn(day: usize, asked: &str, said: &str) -> Turn {
-        Turn { at: format!("2026-12-{day:02}T10:00:00Z"), asked: asked.into(), said: said.into(), changed: BTreeSet::from(["src/a.rs".to_owned()]), left: String::new() }
+        Turn { at: format!("2026-12-{day:02}T10:00:00Z"), asked: asked.into(), then: String::new(), said: said.into(), changed: BTreeSet::from(["src/a.rs".to_owned()]), left: String::new(), places: BTreeMap::new() }
     }
 
     fn trail(turns: Vec<Turn>) -> Trail {

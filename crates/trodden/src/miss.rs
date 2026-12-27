@@ -424,6 +424,23 @@ pub fn changed(session: &Session, at: usize, repo: &Repo) -> Vec<String> {
     out
 }
 
+/// The folder a call ran in, and those its commands went to, as seen from the repository.
+pub fn folders(session: &Session, at: usize, repo: &Repo) -> (Option<PathBuf>, Vec<PathBuf>) {
+    let EventKind::Call { name, input, .. } = &session.events[at].kind else { return (None, Vec::new()) };
+    let cwd = session.cwd_at(at).cloned().unwrap_or_else(|| repo.to_path_buf());
+    let within = |place: PathBuf| repo.relative(&normalize(&place)).map(Path::to_path_buf);
+    let mut out = Vec::new();
+    for action in actions(name, input) {
+        let Action::Shell { command } = action else { continue };
+        for command in shell::parse(&command).0 {
+            let Some(dir) = folder(&cwd, command.cd.as_deref()) else { continue };
+            let other = command.words.iter().position(|word| word == "-C").filter(|_| command.words[0] == "git").and_then(|at| folder(&dir, Some(command.words.get(at + 1)?)));
+            out.extend(other.or_else(|| command.cd.is_some().then_some(dir)).and_then(within));
+        }
+    }
+    (within(cwd), out)
+}
+
 /// The repository files a call read successfully.
 pub fn opened(session: &Session, at: usize, repo: &Repo) -> Vec<String> {
     let EventKind::Call { name, input, .. } = &session.events[at].kind else { return Vec::new() };

@@ -3,10 +3,11 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 use agent_sessions::setup::{Host, Moment, host_of};
-use agent_sessions::{Session, hook, reply::reply};
+use agent_sessions::{Session, hook, pages, reply::reply};
 use anyhow::Context;
 use ignore::WalkBuilder;
 use serde_json::{Value, json};
@@ -39,6 +40,10 @@ const MOST_CLOSED: usize = 3;
 const WHOLE: &str = "opencode";
 /// A subagent has one errand, and gets the middle of the map.
 const ROOM_FOR_HELPER: usize = 6_000;
+/// Logs of more than this take a while to survey, so a session starts without waiting for it.
+const MUCH: u64 = 64_000_000;
+/// By then a survey beside the session is done, or was stopped.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 /// What to run in an agent, and when.
 pub fn wishes(host: &Host) -> Vec<(Moment, String)> {
@@ -66,7 +71,10 @@ pub fn nudge(agent: &str, payload: &str, trail: bool) -> anyhow::Result<Option<S
     let helper = event == "subagentstart";
     let text = if let Some(asked) = payload["prompt"].as_str().filter(|_| !start && !helper) {
         let repo = Repo::open(&hook::project(Path::new(payload["cwd"].as_str().unwrap_or("."))));
-        trail::recall(&Trail::read(&repo), payload["session_id"].as_str().unwrap_or_default(), asked, &agent_sessions::seek::log(&payload))
+        let own = payload["session_id"].as_str().unwrap_or_default();
+        let signs = if owed(&repo, own) { at_start(agent, &repo, false)? } else { None };
+        let parts: Vec<String> = [signs, trail::recall(&Trail::read(&repo), own, asked, &agent_sessions::seek::log(&payload))].into_iter().flatten().collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
     } else if start || helper {
         let folder = payload["cwd"].as_str().or_else(|| payload["workspace_roots"][0].as_str()).unwrap_or(".");
         let repo = Repo::open(&hook::project(Path::new(folder)));
@@ -77,7 +85,10 @@ pub fn nudge(agent: &str, payload: &str, trail: bool) -> anyhow::Result<Option<S
         if trail {
             told()
         } else {
-            let first = at_start(agent, &repo, helper)?;
+            // An agent that asks us about each request hears of the signs with its first one, when they take a while.
+            let asks = !helper && host_of(agent).is_some_and(|host| !host.recorded);
+            let later = asks && !own.is_empty() && survey_later(&repo, own)?;
+            let first = if later { None } else { at_start(agent, &repo, helper)? };
             let room = (if helper { ROOM_FOR_HELPER } else { trail::ROOM }).saturating_sub(first.as_ref().map_or(0, |text| text.chars().count() + 2));
             let last = if agent == WHOLE && !helper { told() } else { None };
             let parts: Vec<String> = [first, map::draw(&repo, &walked, room), last].into_iter().flatten().collect();
@@ -244,12 +255,80 @@ fn keep(repo: &Repo, survey: &Survey) -> anyhow::Result<Known> {
     Ok(Known { signs, moves: survey.moves.clone(), start, closed: survey.closed.clone(), stopped: survey.stopped.clone() })
 }
 
-/// What the last survey found, or a new one when it is old. One without the
-/// answers asked for is old after minutes, because the next session may bring them.
+/// Surveys a project and keeps what it finds for the sessions there.
+pub fn learn(repo: &Repo) -> anyhow::Result<()> {
+    keep(repo, &survey(repo)).map(|_| ())
+}
+
+/// The sessions that wait for a survey, one on each line.
+fn waiting(repo: &Repo) -> PathBuf {
+    store(repo).with_extension("waiting")
+}
+
+/// Has a program of its own survey the project when that takes long, and notes that this session still has to hear of it.
+fn survey_later(repo: &Repo, own: &str) -> anyhow::Result<bool> {
+    if kept(repo, |known| !known.start.is_empty())?.is_some() {
+        return Ok(false);
+    }
+    let size: u64 = agent_sessions::discover(repo.checkouts()).iter().filter(|source| source.id.is_none()).filter_map(|source| source.file.metadata().ok()).map(|about| about.len()).sum();
+    if size < MUCH {
+        return Ok(false);
+    }
+    let list = waiting(repo);
+    let running = age(&list).is_some_and(|age| age < PATIENCE);
+    let others = std::fs::read_to_string(&list).ok().filter(|_| running).unwrap_or_default();
+    if !running {
+        let mut child = Command::new(std::env::current_exe()?);
+        child.arg("--repo").arg(&**repo).arg("learn").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        // It outlives the hook, also where an agent stops all that its hook has started.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut child, 0);
+        if child.spawn().is_err() {
+            return Ok(false);
+        }
+    }
+    pages::write(&list, &format!("{others}{own}\n"))?;
+    Ok(true)
+}
+
+/// Whether this session began before its survey was done. It is told once.
+fn owed(repo: &Repo, own: &str) -> bool {
+    let list = waiting(repo);
+    let Ok(text) = std::fs::read_to_string(&list) else { return false };
+    if own.is_empty() || !text.lines().any(|line| line == own) {
+        return false;
+    }
+    wait(repo);
+    let others: String = text.lines().filter(|line| *line != own).map(|line| format!("{line}\n")).collect();
+    // A note that cannot be taken out would be read again with every request.
+    if others.is_empty() { std::fs::remove_file(&list).is_ok() } else { pages::write(&list, &others).is_ok() }
+}
+
+/// Waits for a survey that runs beside this session.
+fn wait(repo: &Repo) {
+    while age(&waiting(repo)).is_some_and(|age| age < PATIENCE) && age(&store(repo)).is_none_or(|age| age > EMPTY) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn age(file: &Path) -> Option<Duration> {
+    let at = std::fs::metadata(file).and_then(|about| about.modified()).ok()?;
+    Some(SystemTime::now().duration_since(at).unwrap_or_default())
+}
+
+/// What the last survey found, or a new one when it is old.
 fn recall(repo: &Repo, answers: impl Fn(&Known) -> bool) -> anyhow::Result<Known> {
+    match kept(repo, answers)? {
+        Some(known) => Ok(known),
+        None => keep(repo, &survey(repo)),
+    }
+}
+
+/// What the last survey found, unless it is old. One without the answers asked
+/// for is old after minutes, because the next session may bring them.
+fn kept(repo: &Repo, answers: impl Fn(&Known) -> bool) -> anyhow::Result<Option<Known>> {
     let file = store(repo);
-    let age = std::fs::metadata(&file).and_then(|about| about.modified()).map(|at| SystemTime::now().duration_since(at).unwrap_or_default());
-    if let Ok(age) = age && age < FRESH {
+    if let Some(age) = age(&file).filter(|age| *age < FRESH) {
         let kept: Value = serde_json::from_str(&std::fs::read_to_string(&file)?).unwrap_or_default();
         // Two long paths may share an ending, so the store names its project.
         let map = |name: &str| -> Option<BTreeMap<String, String>> { serde_json::from_value(kept[name].clone()).ok() };
@@ -259,11 +338,11 @@ fn recall(repo: &Repo, answers: impl Fn(&Known) -> bool) -> anyhow::Result<Known
         if kept["repo"] == json!(**repo) && let (Some(signs), Some(moves), Some(start), Some(closed), Some(stopped)) = (map("signs"), map("moves"), start, closed, stopped) {
             let known = Known { signs, moves, start, closed, stopped };
             if age < EMPTY || answers(&known) {
-                return Ok(known);
+                return Ok(Some(known));
             }
         }
     }
-    keep(repo, &survey(repo))
+    Ok(None)
 }
 
 #[cfg(test)]

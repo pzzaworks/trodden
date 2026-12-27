@@ -83,7 +83,9 @@ The failed calls are still in the transcripts. Trodden collects them and writes 
 - **Says where work broke off.** When a session was stopped or ran into a limit, the next one hears what was done, what was still open and the last thing the agent said.
 - **Marks what has moved on.** When files that an answer speaks of were changed after it, the answer says so and names them.
 - **The later decision holds.** Answers on one subject arrive together, in the order they were given.
-- **Finds the talk you mean.** "The search we talked about" is enough. The session gets the answer from back then together with your request.
+- **Finds the talk you mean.** "The search we talked about" is enough. The session gets the answer from back then together with your request: up to four talks in full, and up to five more in a line each.
+- **Knows where you left off.** "Where were we?" brings the latest work. With a subject in it, it brings the latest on that subject.
+- **Tells your projects apart.** In a folder of several repositories, a request about one of them gets the talks of that one first.
 - **Draws a map.** The files that sessions needed most, what each is for, and the line of every name in it. It is drawn anew from the code at each start, so the lines are right.
 - **Gives it to subagents too.** They start without any context, and spend more of their steps on looking around than anyone.
 - **Says how long a file is.** An agent that prints too much at once is shown almost none of it and reads everything again. With the sizes on the map it reads what it can see.
@@ -184,7 +186,7 @@ Without a `.git`, nothing says where a project begins. There a sign counts as go
 `trodden init` finds Claude Code, Codex, OpenCode, Gemini, Qwen, Droid, CodeBuddy, Cursor and Copilot, and adds its hooks to their own settings. Your other hooks stay as they are, and running it again changes nothing.
 
 - **As a session starts**, the agent gets the last answers and the map. A session that goes on is not told its own words, unless its context was summarized. In Claude Code, its subagents get the map too.
-- **It also gets the signs** that at least two earlier sessions agree on. They refresh themselves once a day, and nothing is written into your repository. In Claude Code, its subagents get up to five of them.
+- **It also gets the signs** that at least two earlier sessions agree on. They refresh themselves once a day, and nothing is written into your repository. Where there are many logs to read, the first session gets them with its first request, so that it can start sooner. In Claude Code, its subagents get up to five of them.
 - **It also hears which commands are refused**, in Claude Code, when your settings have a rule for that. See [Refused commands](#refused-commands).
 - **After a wrong guess**, it reads where git saw the file go, what a function is called today, where earlier sessions ended up, or which files here carry the same name. After a wrong command, it reads what worked:
 
@@ -222,11 +224,13 @@ For an agent without a readable log, have it run `trodden hook --agent <name>` a
 
 ### The trail and the map
 
-A request and what the agent said at its end are one entry. When it had given an answer more than twice as long before that, the entry holds both. An answer of a few words, such as "Done.", is left out, and so is what looks like a password or a key. The newest answer is given almost whole, the ones before it shortened, and the rest by their request. When a prompt shares its less common words with an older entry, that answer is added to the prompt, with the ones on the same subject, oldest first. Two answers are on the same subject when they share rare words or changed the same files. Words are compared without their endings and accents, and the empty words of eight languages do not count.
+A request and what the agent said at its end are one entry. When it had given an answer more than twice as long before that, the entry holds both. An answer of a few words, such as "Done.", is left out, and so is what looks like a password or a key. An entry is headed by the request the work was about, and a short "OK" after it does not take its place. The newest answer is given almost whole, the ones before it shortened, and the rest by their request. When a prompt shares its less common words with an older entry, that answer is added to the prompt, with the ones on the same subject, oldest first. The best four talks are given in full. Up to five others get one line with their time, their request and what they say about it, and `trodden trail` prints the whole answer for that time. Two answers are on the same subject when they share rare words or changed the same files. Words are compared without their endings and accents, and the empty words of eight languages do not count.
+
+In a folder of several repositories, an entry belongs to those it worked in: where it read and changed files, and where its commands went with `cd` and `git -C`. A request belongs to the repository it names, or to the one whose talks hold its words. Talks about the others come only when that one has nothing that fits.
 
 For the map, every file counts by the number of requests that opened it, and more when they changed it. What git ignores and what a tool made is not on it. Names are read from the code as it is now, in Rust, TypeScript, JavaScript, Python, Go, Java, Kotlin, Swift, Ruby, PHP, C#, Scala, Dart and Elixir; files in other languages are listed without them.
 
-Both read each log once and then only what is new, so a start waits a few milliseconds. Nothing leaves your machine except to the agent you start.
+Both read each log once and then only what is new, so after the first start in a project the next ones wait a few milliseconds. Nothing leaves your machine except to the agent you start.
 
 ### Commands
 

@@ -87,6 +87,9 @@ enum Command {
         #[arg(long)]
         trail: bool,
     },
+    /// Survey this project for the sessions that wait to hear of it.
+    #[command(hide = true)]
+    Learn,
     /// Record a hook payload from stdin, for agents without a readable log.
     Hook {
         #[arg(long)]
@@ -165,7 +168,7 @@ fn main() -> anyhow::Result<ExitCode> {
             let trail = trail::Trail::read(&Repo::open(&repo));
             let turns = trail.turns("");
             let holds = |turn: &&&trail::Turn| {
-                let text = format!("{}\n{}\n{}\n{}", trail::moment(turn), turn.asked, turn.said, turn.changed.iter().map(String::as_str).collect::<Vec<_>>().join("\n")).to_lowercase();
+                let text = format!("{}\n{}\n{}\n{}\n{}", trail::moment(turn), turn.asked, turn.then, turn.said, turn.changed.iter().map(String::as_str).collect::<Vec<_>>().join("\n")).to_lowercase();
                 words.iter().all(|word| text.contains(word))
             };
             let found: Vec<String> = turns.iter().filter(holds).take(top).map(|turn| trail.whole(turn, usize::MAX)).collect();
@@ -175,6 +178,7 @@ fn main() -> anyhow::Result<ExitCode> {
                 println!("{}", found.join("\n\n"));
             }
         }
+        Command::Learn => signs::learn(&Repo::open(&repo))?,
         Command::Map => {
             let repo = Repo::open(&repo);
             match map::draw(&repo, &trail::Trail::read(&repo), trail::ROOM) {

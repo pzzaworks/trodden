@@ -739,6 +739,28 @@ fn a_subagent_starts_no_new_survey() {
 }
 
 #[test]
+fn a_session_does_not_wait_for_a_long_survey_and_hears_of_it_with_its_first_request() {
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let repo = repo.path().canonicalize().unwrap();
+    std::fs::write(repo.join("gate.ts"), "x").unwrap();
+    for id in ["a", "b"] {
+        record(home.path(), &repo, id, &[("Read", json!({ "file_path": repo.join("src/auth.ts") }), "File does not exist.", true), ("Read", json!({ "file_path": repo.join("gate.ts") }), "x", false)]);
+    }
+    // A long log takes no room on the disk when it is empty.
+    let logs = home.path().join(".claude/projects").join(repo.to_string_lossy().replace(|c: char| !c.is_ascii_alphanumeric(), "-"));
+    std::fs::File::create(logs.join("long.jsonl")).unwrap().set_len(80_000_000).unwrap();
+    let ask = |event: &str, id: &str| nudge(home.path(), json!({ "hook_event_name": event, "cwd": repo, "session_id": id, "prompt": if event == "SessionStart" { Value::Null } else { "Rename the door".into() } }));
+    let sign = "- `gate.ts` (not `src/auth.ts`; 2 sessions)";
+    assert_eq!((ask("SessionStart", "one"), ask("SessionStart", "two")), (String::new(), String::new()));
+    for id in ["one", "two"] {
+        assert!(ask("UserPromptSubmit", id).contains(sign), "{id} is told with its first request");
+        assert_eq!(ask("UserPromptSubmit", id), "", "and once");
+    }
+    assert!(ask("SessionStart", "three").contains(sign), "the survey is kept");
+    assert_eq!(ask("UserPromptSubmit", "three"), "");
+}
+
+#[test]
 fn init_registers_subagents_only_where_there_is_an_event_for_them() {
     let home = tempfile::tempdir().unwrap();
     assert_eq!(standing(home.path(), home.path(), &["init", "--agent", "claude,codex,qwen"]).0, Some(0));
