@@ -116,7 +116,7 @@ Or with Rust 1.90 or newer:
 cargo install trodden
 ```
 
-To try it once, `npx trodden survey` is enough.
+To try it once, run `npx trodden trail` in a project your agents have worked in. It shows what they found out there.
 
 The crate is on [crates.io](https://crates.io/crates/trodden).
 
@@ -360,9 +360,9 @@ Four questions in Ky, Hono and Keyv named a file by its old path. Over 12 sessio
 
 ## When to use it
 
-Use Trodden when several agents or people work in one repository, when its layout or names are your own, or after a large move, when agents still remember the old layout.
+Use Trodden in a project you return to with an agent again and again: when you plan in one session and build in another, when you switch between agents, or when subagents do part of the work. It also helps where the layout or the names are your own, and after a large move, when agents still look in the old place.
 
-It has little to do when your files are where everyone expects them: in well-kept projects with ordinary names we saw far fewer misses. On the first day it only knows the files git has seen move; the rest comes after some sessions.
+It lives from earlier sessions. In a new project it knows only the files that git has seen move, and the rest comes as you work. A single session that never needs an earlier one gains little, and so does a plan that your agent has already saved in its own memory. The signs have less to do where files are where everyone expects them.
 
 ## Documentation
 
