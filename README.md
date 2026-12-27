@@ -328,7 +328,7 @@ Twenty planning talks about a small shop, each with a plan at the end and no cod
 | Steps, Qwen4 Max | 23.3 | 12.9 |
 | Steps, DeepSeek V4.1 Flash | 25.0 | 15.8 |
 
-Where Claude Code had saved the plan in its own memory, Opus kept 40 of 40 details with and without Trodden. Finding the right talk was also measured alone: with 30, 100 or 300 other requests on the disk, it came along with the new request in 9,942 of 10,080 cases. Full write-up: [As discussed](https://trodden.pzza.works/research/as-discussed).
+It gets along with Claude Code's own memory: where that had saved the plan, Opus kept 40 of 40 details with and without Trodden. Finding the right talk was also measured alone: with 30, 100 or 300 other requests on the disk, it came along with the new request in 9,942 of 10,080 cases. Full write-up: [As discussed](https://trodden.pzza.works/research/as-discussed).
 
 In eight of the talks, one number changed in a later session. Asked for the feature "as discussed", Opus 5.6 used the new number like this, with the memory of Claude Code off and on:
 
@@ -356,7 +356,7 @@ The signs were measured on their own. A small shop with unusual file names, and 
 | Seconds for a session | 7.7 | 5.7 |
 | Right answers | 16 of 16 | 16 of 16 |
 
-The signs save the search that every new session starts with. In a famous project that the model knows by heart they save less: in Vite, 32 calls became 28. Full write-up: [Talking signs](https://trodden.pzza.works/research/talking-signs).
+The signs save the search that every new session starts with. In Vite, a famous project that the model knows by heart, 32 calls became 28. Full write-up: [Talking signs](https://trodden.pzza.works/research/talking-signs).
 
 On a Mac, the shell itself loses commands: zsh does not start one whose pattern matches no file. Opus 5.6 wrote the same small order service eight times without Trodden and eight times with its hooks:
 
@@ -365,15 +365,15 @@ On a Mac, the shell itself loses commands: zsh does not start one whose pattern 
 | Sessions that lost a command | 8 of 8 | 0 of 8 |
 | Commands that never ran | 15 | 0 |
 
-It costs and takes about the same. What it saves is a silence that reads like an answer. Full write-up: [Silent searches](https://trodden.pzza.works/research/silent-searches).
+For about the same time and money, no search ends in a silence that reads like an answer. Full write-up: [Silent searches](https://trodden.pzza.works/research/silent-searches).
 
-Four questions in Ky, Hono and Keyv named a file by its old path. Over 12 sessions on each side, 29 calls became 23. With the old name of a function, the same model tries similar names by itself, and it made no difference: 28 calls and 27.
+Four questions in Ky, Hono and Keyv named a file by its old path. Over 12 sessions on each side, 29 calls became 23. The new name of a function the same model finds by itself, by trying similar ones: 28 calls without Trodden and 27 with it.
 
 ## When to use it
 
 Use Trodden in a project you return to with an agent again and again: when you plan in one session and build in another, when you switch between agents, or when subagents do part of the work. It also helps where the layout or the names are your own, and after a large move, when agents still look in the old place.
 
-It lives from earlier sessions. In a new project it knows only the files that git has seen move, and the rest comes as you work. A single session that never needs an earlier one gains little, and so does a plan that your agent has already saved in its own memory. The signs have less to do where files are where everyone expects them.
+It lives from earlier sessions, so it knows more with each one. In a new project it begins with the files that git has seen move. It does the most when the answer you need was given in an earlier session and stands in nobody's notes.
 
 ## Documentation
 
