@@ -328,7 +328,14 @@ Twenty planning talks about a small shop, each with a plan at the end and no cod
 | Steps, Qwen4 Max | 23.3 | 12.9 |
 | Steps, DeepSeek V4.1 Flash | 25.0 | 15.8 |
 
-Where Claude Code had saved the plan in its own memory, Opus kept 40 of 40 details with and without Trodden. Finding the right talk was also measured alone: with 30, 100 or 300 other requests on the disk, it came along with the new request in 9,896 of 10,080 cases. Full write-up: [As discussed](https://trodden.pzza.works/research/as-discussed).
+Where Claude Code had saved the plan in its own memory, Opus kept 40 of 40 details with and without Trodden. Finding the right talk was also measured alone: with 30, 100 or 300 other requests on the disk, it came along with the new request in 9,942 of 10,080 cases. Full write-up: [As discussed](https://trodden.pzza.works/research/as-discussed).
+
+In eight of the talks, one number changed in a later session. Asked for the feature "as discussed", Opus 5.6 used the new number like this, with the memory of Claude Code off and on:
+
+| | Without | With |
+| --- | --- | --- |
+| New number, memory off | 6 of 16 | 16 of 16 |
+| New number, memory on | 5 of 8 | 8 of 8 |
 
 Six requests in two real Rust projects, to Claude Code with Opus 5.6: four that go on with what an earlier session had looked into, such as "OK, make it five, as discussed", and two that say everything anew. Each ran twice without Trodden and twice with it, in a fresh copy with the log of that earlier session:
 
