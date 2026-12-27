@@ -164,7 +164,7 @@ Running it again replaces only what is between the two markers. When there is no
 
 ## As a plugin
 
-With Trodden from Homebrew, npm or Cargo you need no marketplace: `trodden init` gives every agent on your machine the hooks and the skill. If you would rather have it as a plugin, [install](#installation) the program for Claude Code and Codex first, since the plugin runs it.
+With Trodden from Homebrew, npm or Cargo you need no marketplace: `trodden init` gives every agent on your machine the hooks and the skill. A second Claude Code or Codex account in a folder of its own is set up with that folder named, as in `CLAUDE_CONFIG_DIR=~/.claude-work trodden init`. If you would rather have it as a plugin, [install](#installation) the program for Claude Code and Codex first, since the plugin runs it.
 
 ```bash
 # Claude Code
