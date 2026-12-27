@@ -79,6 +79,10 @@ The failed calls are still in the transcripts. Trodden collects them and writes 
 ## Features
 
 - **Hands over the last answers.** A new session reads what earlier ones were asked, what they changed and what they told you, newest first. What does not fit is found with `trodden trail <words>`.
+- **Keeps the real answer.** "Done, it is live" at the end of a request does not replace the page it had answered before. Both are kept.
+- **Says where work broke off.** When a session was stopped or ran into a limit, the next one hears what was done, what was still open and the last thing the agent said.
+- **Marks what has moved on.** When files that an answer speaks of were changed after it, the answer says so and names them.
+- **The later decision holds.** Answers on one subject arrive together, in the order they were given.
 - **Finds the talk you mean.** "The search we talked about" is enough. The session gets the answer from back then together with your request.
 - **Draws a map.** The files that sessions needed most, what each is for, and the line of every name in it. It is drawn anew from the code at each start, so the lines are right.
 - **Gives it to subagents too.** They start without any context, and spend more of their steps on looking around than anyone.
@@ -218,7 +222,7 @@ For an agent without a readable log, have it run `trodden hook --agent <name>` a
 
 ### The trail and the map
 
-A request and the last thing the agent said about it are one entry. An answer of a few words, such as "Done.", is left out, and so is what looks like a password or a key. The newest answer is given almost whole, the ones before it shortened, and the rest by their request. When a prompt shares its less common words with an older entry, that answer is added to the prompt, up to three of them.
+A request and what the agent said at its end are one entry. When it had given an answer more than twice as long before that, the entry holds both. An answer of a few words, such as "Done.", is left out, and so is what looks like a password or a key. The newest answer is given almost whole, the ones before it shortened, and the rest by their request. When a prompt shares its less common words with an older entry, that answer is added to the prompt, with the ones on the same subject, oldest first. Two answers are on the same subject when they share rare words or changed the same files. Words are compared without their endings and accents, and the empty words of eight languages do not count.
 
 For the map, every file counts by the number of requests that opened it, and more when they changed it. What git ignores and what a tool made is not on it. Names are read from the code as it is now, in Rust, TypeScript, JavaScript, Python, Go, Java, Kotlin, Swift, Ruby, PHP, C#, Scala, Dart and Elixir; files in other languages are listed without them.
 

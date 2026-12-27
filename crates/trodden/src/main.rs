@@ -168,7 +168,7 @@ fn main() -> anyhow::Result<ExitCode> {
                 let text = format!("{}\n{}\n{}\n{}", trail::moment(turn), turn.asked, turn.said, turn.changed.iter().map(String::as_str).collect::<Vec<_>>().join("\n")).to_lowercase();
                 words.iter().all(|word| text.contains(word))
             };
-            let found: Vec<String> = turns.iter().filter(holds).take(top).map(|turn| trail::whole(turn, usize::MAX)).collect();
+            let found: Vec<String> = turns.iter().filter(holds).take(top).map(|turn| trail.whole(turn, usize::MAX)).collect();
             if found.is_empty() {
                 eprintln!("No session in {} {}", repo.display(), if words.is_empty() { "ended with an answer.".to_owned() } else { format!("speaks of {}.", words.join(" ")) });
             } else {
