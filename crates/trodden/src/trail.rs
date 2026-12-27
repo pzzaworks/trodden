@@ -30,6 +30,9 @@ const ASIDE: usize = 6_000;
 const RELATED: f64 = 7.0;
 /// Unless the user says that there was a talk: then the closest one is meant.
 const REFERRED: f64 = 2.5;
+/// In a long past one rare word is worth that much alone. So a text also has to share
+/// two words with a request, and this much of all that the request is about.
+const COVERED: f64 = 0.25;
 /// In a young project every word is rare. It is weighed as if there had been this many requests.
 const YOUNG: usize = 30;
 /// How people point back at a talk. The words say that there was one, not what it was about.
@@ -459,7 +462,11 @@ fn about<'a>(turns: &'a [&'a Turn], asked: &str) -> Found<'a> {
         true if !(referred && is_plan(turn)) => 1.0,
         _ => 1.4,
     };
-    let mut found: Vec<(f64, usize)> = (0..turns.len()).map(|at| (value(at) * likely(turns[at]), at)).collect();
+    let whole: f64 = words.values().sum();
+    // Who points back means one of the talks, however little the words tell.
+    let enough = |hit: &[f64]| referred || rest || hit.len() > 1 && hit.iter().sum::<f64>() >= whole * COVERED;
+    let held = |at: usize| words.iter().filter(|(word, _)| shelf.words[at].holds(word)).map(|(_, worth)| *worth).collect::<Vec<_>>();
+    let mut found: Vec<(f64, usize)> = (0..turns.len()).filter(|at| enough(&held(*at))).map(|at| (value(at) * likely(turns[at]), at)).collect();
     // The sort keeps the newest first among equals.
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
     let least = least.max(found.first().map_or(0.0, |best| best.0) * 0.6);
@@ -484,8 +491,9 @@ fn about<'a>(turns: &'a [&'a Turn], asked: &str) -> Found<'a> {
         // A line rarely names what its whole answer is about.
         let around: f64 = words.iter().filter(|(word, _)| shelf.words[at].asked.contains(*word)).map(|(_, worth)| worth * 0.5).sum();
         for text in turn.said.lines().map(str::trim).filter(|text| text.chars().count() > 20) {
-            let own: f64 = stems(text).iter().filter_map(|word| words.get(word)).sum();
-            if own > 0.0 && own + around >= LINE {
+            let hit: Vec<f64> = stems(text).iter().filter_map(|word| words.get(word)).copied().collect();
+            let own: f64 = hit.iter().sum();
+            if own > 0.0 && own + around >= LINE && enough(&hit) {
                 lines.push((own + around, turn, text));
             }
         }
@@ -675,6 +683,15 @@ mod tests {
         let said = recall(&trail(turns), "", "The kiosk needs a checkout too, hold the seat there like in the shop", "{}").unwrap();
         let at = |text: &str| said.find(text).unwrap_or_else(|| panic!("{text} is missing in {said}"));
         assert!(at("15 minutes") < at("HOLD_MINUTES = 20") && said.contains("the later one holds"), "both changed `src/a.rs`: {said}");
+    }
+
+    #[test]
+    fn one_rare_word_in_a_long_past_is_not_enough() {
+        let mut turns: Vec<Turn> = (0..200).map(|day| turn(day % 28 + 1, &format!("Change part{day} of the area{day}"), &format!("Changed part{day}, and the area{day} is done."))).collect();
+        turns.push(turn(3, "Can the staff list be exported as a spreadsheet?", "Yes, the export writes one row for each person."));
+        let turns: Vec<&Turn> = turns.iter().collect();
+        assert!(about(&turns, "What does the parser module export from its main file?").near.is_empty());
+        assert_eq!(about(&turns, "Add the phone number to the staff export").near.len(), 1);
     }
 
     #[test]
