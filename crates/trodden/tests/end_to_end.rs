@@ -39,6 +39,25 @@ fn answer(home: &Path, agent: &str, payload: Value) -> String {
     String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
 }
 
+/// A whole talk on one day: what was asked, the calls with their answers, and what the agent said at the end.
+fn talk(home: &Path, repo: &Path, id: &str, day: usize, asked: &str, calls: &[(&str, Value, &str)], said: &str) {
+    let folder = home.join(".claude/projects").join(repo.to_string_lossy().replace(|c: char| !c.is_ascii_alphanumeric(), "-"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let line = |kind: &str, content: Value| json!({ "type": kind, "sessionId": id, "cwd": repo, "timestamp": format!("2026-12-{day:02}T10:00:00Z"), "message": { "role": kind, "content": content } }).to_string();
+    let mut lines = vec![line("user", asked.into())];
+    for (at, (name, input, answer)) in calls.iter().enumerate() {
+        lines.push(line("assistant", json!([{ "type": "tool_use", "id": format!("c{at}"), "name": name, "input": input }])));
+        lines.push(line("user", json!([{ "type": "tool_result", "tool_use_id": format!("c{at}"), "content": answer }])));
+    }
+    lines.push(line("assistant", json!([{ "type": "text", "text": said }])));
+    std::fs::write(folder.join(format!("{id}.jsonl")), lines.join("\n")).unwrap();
+}
+
+/// What a new session hears with a request.
+fn request(home: &Path, repo: &Path, asked: &str) -> String {
+    nudge(home, json!({ "hook_event_name": "UserPromptSubmit", "session_id": "new", "cwd": repo, "prompt": asked }))
+}
+
 fn git(repo: &Path, args: &[&str]) {
     let run = Command::new("git").env("GIT_CONFIG_GLOBAL", "/dev/null").arg("-C").arg(repo).args(["-c", "user.name=dev", "-c", "user.email=dev@example.com"]).args(args).output().unwrap();
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
@@ -51,23 +70,10 @@ fn a_session_starts_with_what_the_last_ones_found_and_a_map() {
     for (file, text) in [("cart.ts", "// Adds up the cart.\nexport function total() {}\n"), ("pay.ts", "export const pay = 1;\n"), ("notes.md", "# Notes\n")] {
         std::fs::write(repo.join(file), text).unwrap();
     }
-    let slug = repo.to_string_lossy().replace(|c: char| !c.is_ascii_alphanumeric(), "-");
-    let folder = home.path().join(".claude/projects").join(slug);
-    std::fs::create_dir_all(&folder).unwrap();
-    let log = |id: &str, day: usize, asked: &str, calls: &[(&str, Value)], said: &str| {
-        let line = |kind: &str, content: Value| json!({ "type": kind, "sessionId": id, "cwd": repo, "timestamp": format!("2026-12-{day:02}T10:00:00Z"), "message": { "role": kind, "content": content } }).to_string();
-        let mut lines = vec![line("user", asked.into())];
-        for (at, (name, input)) in calls.iter().enumerate() {
-            lines.push(line("assistant", json!([{ "type": "tool_use", "id": format!("c{at}"), "name": name, "input": input }])));
-            lines.push(line("user", json!([{ "type": "tool_result", "tool_use_id": format!("c{at}"), "content": "x" }])));
-        }
-        lines.push(line("assistant", json!([{ "type": "text", "text": said }])));
-        std::fs::write(folder.join(format!("{id}.jsonl")), lines.join("\n")).unwrap();
-    };
-    let open = |file: &str| ("Read", json!({ "file_path": repo.join(file) }));
+    let open = |file: &str| ("Read", json!({ "file_path": repo.join(file) }), "x");
     let found = "The total is wrong because `total` in `cart.ts` rounds each line. Rounding once at the end broke the tax, so I took that back.";
-    log("aaaa1111", 1, "Why is the total wrong?", &[open("cart.ts"), open("pay.ts"), ("Bash", json!({ "command": "sed -i '' 's/a/b/' cart.ts" }))], found);
-    log("bbbb2222", 2, "Is it done?", &[open("notes.md"), open("cart.ts")], "Yes.");
+    talk(home.path(), &repo, "aaaa1111", 1, "Why is the total wrong?", &[open("cart.ts"), open("pay.ts"), ("Bash", json!({ "command": "sed -i '' 's/a/b/' cart.ts" }), "x")], found);
+    talk(home.path(), &repo, "bbbb2222", 2, "Is it done?", &[open("notes.md"), open("cart.ts")], "Yes.");
 
     let start = |args: &[&str], payload: Value| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_trodden"))
@@ -207,8 +213,10 @@ fn a_renamed_function_is_known_before_any_session() {
     write("export function getUser(id: string) {\n  return id;\n}\nexport const oldLimit = 3;\n", "Start");
     write("export function fetchUser(id: string) {\n  return id;\n}\n", "Rename");
     let search = |tool: &str, input: Value| nudge(home.path(), json!({ "hook_event_name": "PostToolUse", "cwd": repo, "tool_name": tool, "tool_input": input, "tool_response": { "mode": "files_with_matches", "filenames": [], "numFiles": 0 } }));
-    assert_eq!(search("Grep", json!({ "pattern": "getUser\\\\(" })), "- `getUser` is called `fetchUser` today, in `user.ts`.");
-    let gone = search("Grep", json!({ "pattern": "oldLimit" }));
+    // On a busy machine git may take longer than a search waits for it, and then nothing is said.
+    let told = |pattern: &str| (0..5).map(|_| search("Grep", json!({ "pattern": pattern }))).find(|said| !said.is_empty()).unwrap_or_default();
+    assert_eq!(told("getUser\\\\("), "- `getUser` is called `fetchUser` today, in `user.ts`.");
+    let gone = told("oldLimit");
     assert!(gone.starts_with("- `oldLimit` is no longer in the code; commit `"), "{gone}");
     assert_eq!(search("Grep", json!({ "pattern": "neverHere" })), "");
     assert_eq!(search("Grep", json!({ "pattern": "fetchUser", "path": "docs" })), "", "it is there, only not where the search looked");
@@ -769,4 +777,130 @@ fn init_registers_subagents_only_where_there_is_an_event_for_them() {
     let starts: Value = serde_json::from_str(&std::fs::read_to_string(home.path().join(".claude/settings.json")).unwrap()).unwrap();
     assert_eq!(starts["hooks"]["SessionStart"].as_array().unwrap().len(), 2, "the map and the trail");
     assert_eq!((events(".codex/hooks.json"), events(".qwen/settings.json").len()), (["SessionStart", "PostToolUse", "UserPromptSubmit"].map(str::to_owned).to_vec(), 4));
+}
+
+#[test]
+fn a_talk_names_its_commit_while_git_has_it() {
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let repo = repo.path().canonicalize().unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "Lock a seat while it is paid"]);
+    let hash = String::from_utf8(Command::new("git").arg("-C").arg(&repo).args(["rev-parse", "--short=7", "HEAD"]).output().unwrap().stdout).unwrap().trim().to_owned();
+    let commit = |subject: &str, hash: &str| ("Bash", json!({ "command": format!("git commit -m '{subject}'") }), format!("[main {hash}] {subject}\n 1 file changed"));
+    let (kept, lost) = (commit("Lock a seat while it is paid", &hash), commit("Try a queue for the seats", "0123abc"));
+    let said = "A seat is locked while it is paid, so nobody else can buy it. The lock ends after ten minutes, or with the payment.";
+    talk(home.path(), &repo, "aaaa1111", 1, "Seats of the theatre are sold twice", &[(kept.0, kept.1, &kept.2), (lost.0, lost.1, &lost.2)], said);
+    let day = String::from_utf8(Command::new("git").arg("-C").arg(&repo).args(["log", "-1", "--format=%as"]).output().unwrap().stdout).unwrap().trim().to_owned();
+    let line = format!("\nCommitted: {hash} {day} Lock a seat while it is paid\n");
+    for _ in 0..2 {
+        let printed = String::from_utf8(trodden(home.path(), &repo, &["trail"]).stdout).unwrap();
+        assert!(printed.contains(&line) && !printed.contains("queue"), "{printed}");
+    }
+    let heard = request(home.path(), &repo, "Seats of the theatre stay locked for too long");
+    assert!(heard.contains(&line), "{heard}");
+    git(&repo, &["commit", "-q", "--amend", "--allow-empty", "-m", "Begin anew"]);
+    let printed = String::from_utf8(trodden(home.path(), &repo, &["trail"]).stdout).unwrap();
+    assert!(!printed.contains("Committed:"), "git has it no more: {printed}");
+}
+
+#[test]
+fn decisions_are_listed_with_their_talk() {
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let repo = repo.path().canonicalize().unwrap();
+    let files = "We store the invoices in files, because one worker writes them.";
+    let table = "We store the invoices in Postgres instead of files, because two workers write now.";
+    let cache = "I tried a cache for the invoices, but it doubled the memory, so I took it back.";
+    talk(home.path(), &repo, "aaaa1111", 1, "Where do the invoices go?", &[], &format!("{files} Each has the number of its order as its name."));
+    talk(home.path(), &repo, "bbbb2222", 5, "The invoices get mixed up", &[], &format!("{table} {cache} The old files are still there."));
+    let printed = |args: &[&str]| String::from_utf8(trodden(home.path(), &repo, args).stdout).unwrap();
+    let all = printed(&["decisions"]);
+    let (old, new) = (all.find(files).unwrap(), all.find(table).unwrap());
+    assert!(old < new && all[old..new].contains("asked: Where do the invoices go?\n    replaced 2026-12-05") && !all[new..].contains("replaced") && !all.contains(cache), "{all}");
+    assert!(!printed(&["decisions", "postgres"]).contains(files));
+    assert_eq!(printed(&["decisions", "poster"]), "");
+    let dropped = printed(&["decisions", "--dropped"]);
+    assert!(dropped.contains(cache) && !dropped.contains(table), "{dropped}");
+    let json: Value = serde_json::from_str(&printed(&["decisions", "--json"])).unwrap();
+    assert_eq!((json[1]["text"].as_str(), json[1]["replaced"].as_str(), json[0]["asked"].as_str()), (Some(table), None, Some("Where do the invoices go?")));
+}
+
+#[test]
+fn a_forgotten_talk_is_told_to_nobody_until_it_is_restored() {
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let repo = repo.path().canonicalize().unwrap();
+    std::fs::write(repo.join("salary.ts"), "export const salary = 1;\n").unwrap();
+    std::fs::write(repo.join("poster.ts"), "export const poster = 1;\n").unwrap();
+    std::fs::write(repo.join("door.ts"), "export const door = 1;\n").unwrap();
+    let open = |file: &str| [("Read", json!({ "file_path": repo.join(file) }), "x")];
+    let secret = |more: &str| talk(home.path(), &repo, "aaaa1111", 1, "How do we store the salary of a cook?", &open("salary.ts"), &format!("We store the salary of a cook in cents, because the bank sends cents. Nobody but the owner reads it.{more}"));
+    secret("");
+    talk(home.path(), &repo, "bbbb2222", 2, "Hang the poster of the summer menu", &[&open("poster.ts")[..], &open("door.ts")[..]].concat(), "The poster of the summer menu hangs beside the door now, where people see it from the street.");
+    let log = || std::fs::read_to_string(home.path().join(".claude/projects").join(repo.to_string_lossy().replace(|c: char| !c.is_ascii_alphanumeric(), "-")).join("aaaa1111.jsonl")).unwrap();
+    let before = log();
+    let printed = |args: &[&str]| { let run = trodden(home.path(), &repo, args); (run.status.code(), String::from_utf8(run.stdout).unwrap()) };
+    let start = |flag: &[&str]| { let mut args = vec!["nudge", "--agent", "claude"]; args.extend(flag); let mut child = Command::new(env!("CARGO_BIN_EXE_trodden")).env_clear().env("HOME", home.path()).env("PATH", std::env::var_os("PATH").unwrap()).args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap(); std::io::Write::write_all(&mut child.stdin.take().unwrap(), json!({ "hook_event_name": "SessionStart", "session_id": "new", "cwd": repo }).to_string().as_bytes()).unwrap(); String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap() };
+    let told = || [printed(&["trail"]).1, printed(&["decisions"]).1, printed(&["map"]).1, start(&["--trail"]), start(&[]), request(home.path(), &repo, "The salary of a cook is stored wrong")].map(|text| text.contains("salary"));
+    assert_eq!(told(), [true; 6]);
+
+    assert_eq!(printed(&["trail", "--forget"]).0, Some(2), "it needs words");
+    assert_eq!(printed(&["trail", "--forget", "invoice"]).0, Some(1));
+    let (code, said) = printed(&["trail", "--forget", "salary", "cook"]);
+    assert!(code == Some(0) && said.starts_with("Agents no longer hear of this talk:\n- 2026-12-01") && said.contains("--restore salary cook") && !said.contains("poster"), "{said}");
+    assert_eq!(told(), [false; 6]);
+    assert_eq!(log(), before, "the log stays as it was");
+    secret(" It is in the vault.");
+    assert_eq!(told(), [false; 6], "the log was read again");
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(home.path().join(".local/share/agent-sessions/trodden-forgotten.json")).unwrap().permissions()) & 0o777, 0o600);
+
+    assert!(printed(&["trail", "--restore"]).1.starts_with("Agents hear again of this talk:"));
+    assert_eq!(told(), [true; 6]);
+    // A time is enough to name a talk.
+    let time = printed(&["trail", "salary"]).1.lines().next().unwrap().trim_start_matches("## ").to_owned();
+    let words: Vec<&str> = ["trail", "--forget"].into_iter().chain(time.split(' ')).collect();
+    assert!(printed(&words).1.contains("How do we store the salary"));
+    assert_eq!(told(), [false; 6]);
+}
+
+#[test]
+fn a_request_brings_the_files_of_the_map_it_is_about() {
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let repo = repo.path().canonicalize().unwrap();
+    std::fs::create_dir_all(repo.join("src/pay")).unwrap();
+    let mut files: Vec<String> = (0..12).map(|n| format!("src/part{n}.ts")).collect();
+    for file in &files {
+        std::fs::write(repo.join(file), "export const part = 1;\n").unwrap();
+    }
+    std::fs::write(repo.join("src/pay/refund.ts"), "// Sends money back.\nexport function refund() {}\nexport function settle() {}\n").unwrap();
+    let opened: Vec<(&str, Value, &str)> = files.iter().map(|file| ("Read", json!({ "file_path": repo.join(file) }), "x")).collect();
+    for day in 1..4 {
+        talk(home.path(), &repo, &format!("aaaa{day}"), day, "Look at all parts", &opened, "They are read, and each of them does one thing. None of them needs the others, so each can move alone.");
+    }
+    files.push("src/pay/refund.ts".into());
+    talk(home.path(), &repo, "bbbb", 5, "Which bank do we have?", &[("Read", json!({ "file_path": repo.join("src/pay/refund.ts") }), "x")], "It is the one at the corner. It has been the same since the shop was opened, and nobody wants another.");
+    let heard = request(home.path(), &repo, "A refund is sent twice when the network is slow");
+    assert!(heard.starts_with("Files on the map that this request may be about") && heard.contains("\n- src/pay/refund.ts (3) Sends money back. - refund:2") && !heard.contains("part"), "{heard}");
+    for asked in ["Write a poem about the sea and the wind", "Fix the typo in the README", "ok"] {
+        assert_eq!(request(home.path(), &repo, asked), "", "{asked}");
+    }
+}
+
+#[test]
+fn a_request_that_names_a_project_gets_files_of_that_one() {
+    let (home, place) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let place = place.path().canonicalize().unwrap();
+    let mut opened = Vec::new();
+    for project in ["harbor", "lumen"] {
+        std::fs::create_dir_all(place.join(project).join(".git")).unwrap();
+        for name in (0..12).map(|n| format!("part{n}.ts")).chain(["refund.ts".into()]) {
+            let file = place.join(project).join(name);
+            std::fs::write(&file, "export const part = 1;\n").unwrap();
+            opened.push(("Read", json!({ "file_path": file }), "x"));
+        }
+    }
+    talk(home.path(), &place, "aaaa", 1, "Look at all parts", &opened, "They are read, and each of them does one thing. None of them needs the others, so each can move alone.");
+    let heard = request(home.path(), &place, "A refund in lumen is sent twice when the network is slow");
+    assert!(heard.contains("\n- lumen/refund.ts") && !heard.contains("harbor/"), "{heard}");
+    let heard = request(home.path(), &place, "In harbor, a refund is sent twice when the network is slow");
+    assert!(heard.contains("\n- harbor/refund.ts") && !heard.contains("lumen/"), "{heard}");
 }

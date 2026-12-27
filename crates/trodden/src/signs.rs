@@ -73,7 +73,9 @@ pub fn nudge(agent: &str, payload: &str, trail: bool) -> anyhow::Result<Option<S
         let repo = Repo::open(&hook::project(Path::new(payload["cwd"].as_str().unwrap_or("."))));
         let own = payload["session_id"].as_str().unwrap_or_default();
         let signs = if owed(&repo, own) { at_start(agent, &repo, false)? } else { None };
-        let parts: Vec<String> = [signs, trail::recall(&Trail::read(&repo), own, asked, &agent_sessions::seek::log(&payload))].into_iter().flatten().collect();
+        let (walked, log) = (Trail::read(&repo), agent_sessions::seek::log(&payload));
+        let recalled = trail::recall(&walked, own, asked, &log);
+        let parts: Vec<String> = [signs, map::fitting(&repo, &walked, asked, &recalled.needed, &log), recalled.text].into_iter().flatten().collect();
         (!parts.is_empty()).then(|| parts.join("\n\n"))
     } else if start || helper {
         let folder = payload["cwd"].as_str().or_else(|| payload["workspace_roots"][0].as_str()).unwrap_or(".");

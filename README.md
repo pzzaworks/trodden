@@ -80,13 +80,16 @@ The failed calls are still in the transcripts. Trodden collects them and writes 
 
 - **Hands over the last answers.** A new session reads what earlier ones were asked, what they changed and what they told you, newest first. What does not fit is found with `trodden trail <words>`.
 - **Keeps the real answer.** "Done, it is live" at the end of a request does not replace the page it had answered before. Both are kept.
+- **Names the commit.** Work that was committed says so, with the hash, the day and the subject of the commit, as long as git still has it.
 - **Says where work broke off.** When a session was stopped or ran into a limit, the next one hears what was done, what was still open and the last thing the agent said.
 - **Marks what has moved on.** When files that an answer speaks of were changed after it, the answer says so and names them.
 - **The later decision holds.** Answers on one subject arrive together, in the order they were given.
+- **Lists the decisions.** `trodden decisions` shows what was chosen and why, and marks what a later decision replaced. What was tried and given up is listed with `--dropped`, and goes along with the talk it is from.
 - **Finds the talk you mean.** "The search we talked about" is enough. The session gets the answer from back then together with your request: up to four talks in full, and up to five more in a line each.
+- **Keeps quiet about errands.** "Fix the typo in the README" brings no old talks along.
 - **Knows where you left off.** "Where were we?" brings the latest work. With a subject in it, it brings the latest on that subject.
 - **Tells your projects apart.** In a folder of several repositories, a request about one of them gets the talks of that one first.
-- **Draws a map.** The files that sessions needed most, what each is for, and the line of every name in it. It is drawn anew from the code at each start, so the lines are right.
+- **Draws a map.** The files that sessions needed most, what each is for, and the line of every name in it. It is drawn anew from the code at each start, so the lines are right. A request about refunds also gets the few files about refunds that stand further down on it.
 - **Gives it to subagents too.** They start without any context, and spend more of their steps on looking around than anyone.
 - **Says how long a file is.** An agent that prints too much at once is shown almost none of it and reads everything again. With the sizes on the map it reads what it can see.
 - **Finds the misses.** Reads of files that do not exist and searches that return nothing.
@@ -138,6 +141,7 @@ Or keep the signs in a file yourself, in a repository your agents have worked in
 
 ```bash
 trodden trail                     # what earlier sessions found out
+trodden decisions                 # what was decided in them
 trodden map                       # the files they needed most
 trodden survey                    # the guesses agents keep making
 trodden pave                      # print the signs
@@ -161,7 +165,8 @@ Running it again replaces only what is between the two markers. When there is no
 
 | Command | What it does |
 | --- | --- |
-| `trodden trail [words]` | Prints what earlier sessions were asked and how they ended, or only those that hold these words. A day and time finds one of them: `trodden trail 2026-12-03 10:00:00`. `--top 5` shows at most five |
+| `trodden trail [words]` | Prints what earlier sessions were asked and how they ended, or only those that hold these words. A day and time finds one of them: `trodden trail 2026-12-03 10:00:00`. `--top 5` shows at most five. With `--forget`, agents hear no more of the talks that hold these words, and `--restore` brings them back |
+| `trodden decisions [words]` | Lists what was decided, newest last, each with its time and request. `--dropped` lists what was tried and given up, `--top 10` shows the newest ten, `--json` prints JSON |
 | `trodden map` | Prints the map that agents get as they start |
 | `trodden survey` | Lists the wrong guesses and commands, the most walked first. `--min 3` leaves out guesses fewer sessions made, `--top 10` shows at most ten, `--json` prints JSON |
 | `trodden pave` | Prints the signs. `--write <file>` adds or refreshes them in a file |
@@ -226,9 +231,17 @@ For an agent without a readable log, have it run `trodden hook --agent <name>` a
 
 A request and what the agent said at its end are one entry. When it had given an answer more than twice as long before that, the entry holds both. An answer of a few words, such as "Done.", is left out, and so is what looks like a password or a key. An entry is headed by the request the work was about, and a short "OK" after it does not take its place. The newest answer is given almost whole, the ones before it shortened, and the rest by their request. When a prompt shares its less common words with an older entry, that answer is added to the prompt, with the ones on the same subject, oldest first. The best four talks are given in full. Up to five others get one line with their time, their request and what they say about it, and `trodden trail` prints the whole answer for that time. Two answers are on the same subject when they share rare words or changed the same files. Words are compared without their endings and accents, and the empty words of eight languages do not count.
 
+A request that names hardly anything besides common tasks and things, such as "update the README", is an errand. It only gets a talk that was asked about just that.
+
+Commits are read from the `git commit` calls in a log, or from a commit tool, and looked up in your repository. One that was amended or rebased is found by its subject and date. One that is gone is left out.
+
+Decisions, and what was given up, are sentences of yours or of the agent that say so in English, Turkish, German, Spanish or French, such as "we go with cents instead of euros, because the bank sends cents". Trodden would rather miss one than show a sentence that settles nothing, so the list is not complete. Of 24 decisions in the logs it was built with, 19 were clear ones, and 5 were small fixes or needed the talk around them.
+
+`trodden trail --forget salary` takes every talk with that word out of the answers, the decisions and the map, and prints which ones. It writes down only when they began, or the request where a log has no times, in `trodden-forgotten.json` beside its other files, which only you can read. The logs of your agents stay as they are, and `trodden trail --restore salary` takes it back. Signs hold only paths and commands, and stay.
+
 In a folder of several repositories, an entry belongs to those it worked in: where it read and changed files, and where its commands went with `cd` and `git -C`. A request belongs to the repository it names, or to the one whose talks hold its words. Talks about the others come only when that one has nothing that fits.
 
-For the map, every file counts by the number of requests that opened it, and more when they changed it. What git ignores and what a tool made is not on it. Names are read from the code as it is now, in Rust, TypeScript, JavaScript, Python, Go, Java, Kotlin, Swift, Ruby, PHP, C#, Scala, Dart and Elixir; files in other languages are listed without them.
+For the map, every file counts by the number of requests that opened it, and more when they changed it. What git ignores and what a tool made is not on it. Names are read from the code as it is now, in Rust, TypeScript, JavaScript, Python, Go, Java, Kotlin, Swift, Ruby, PHP, C#, Scala, Dart and Elixir; files in other languages are listed without them. The first request with a subject gets up to six files from further down the map: those whose path, names or first comment hold its words, or that talks about the same thing needed. In a folder of several projects, a request that names one of them gets files of that one.
 
 Both read each log once and then only what is new, so after the first start in a project the next ones wait a few milliseconds. Nothing leaves your machine except to the agent you start.
 
@@ -332,7 +345,7 @@ Twenty planning talks about a small shop, each with a plan at the end and no cod
 | Steps, Qwen4 Max | 23.3 | 12.9 |
 | Steps, DeepSeek V4.1 Flash | 25.0 | 15.8 |
 
-It gets along with Claude Code's own memory: where that had saved the plan, Opus kept 40 of 40 details with and without Trodden. Finding the right talk was also measured alone: with 30, 100 or 300 other requests on the disk, it came along with the new request in 9,942 of 10,080 cases. Full write-up: [As discussed](https://trodden.pzza.works/research/as-discussed).
+It gets along with Claude Code's own memory: where that had saved the plan, Opus kept 40 of 40 details with and without Trodden. Finding the right talk was also measured alone: with 30, 100 or 300 other requests on the disk, it came along with the new request in 9,946 of 10,080 cases. Full write-up: [As discussed](https://trodden.pzza.works/research/as-discussed).
 
 In eight of the talks, one number changed in a later session. Asked for the feature "as discussed", Opus 5.6 used the new number like this, with the memory of Claude Code off and on:
 

@@ -1,6 +1,10 @@
 //! trodden: the paths coding agents wear into a codebase.
 
+mod choice;
 mod closed;
+mod commits;
+mod errand;
+mod forget;
 mod git;
 mod map;
 mod miss;
@@ -21,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use agent_sessions::hook::project as project_of;
+use agent_sessions::words::cut;
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 
@@ -76,6 +81,25 @@ enum Command {
         /// Show at most this many.
         #[arg(long, default_value_t = 5)]
         top: usize,
+        /// Tell agents nothing more of the talks that hold these words. The logs stay as they are.
+        #[arg(long, requires = "words")]
+        forget: bool,
+        /// Tell them again of those that were forgotten: with these words, or of all.
+        #[arg(long, conflicts_with = "forget")]
+        restore: bool,
+    },
+    /// Show what was decided in earlier sessions here, the newest last.
+    Decisions {
+        /// Only what holds all of these words.
+        words: Vec<String>,
+        /// Show what was tried and given up instead.
+        #[arg(long)]
+        dropped: bool,
+        /// Show at most this many, the newest.
+        #[arg(long, default_value_t = 30)]
+        top: usize,
+        #[arg(long)]
+        json: bool,
     },
     /// Show the files that sessions needed most, with the names in them.
     Map,
@@ -163,21 +187,22 @@ fn main() -> anyhow::Result<ExitCode> {
             }
         }
         Command::Check { file } => return check(&file, &places(&file)),
-        Command::Trail { words, top } => {
-            let words: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
+        Command::Trail { words, forget, restore, .. } if forget || restore => return change_forgotten(&trail::Trail::read(&Repo::open(&repo)), &words, forget),
+        Command::Trail { words, top, .. } => {
             let trail = trail::Trail::read(&Repo::open(&repo));
             let turns = trail.turns("");
-            let holds = |turn: &&&trail::Turn| {
-                let text = format!("{}\n{}\n{}\n{}\n{}", trail::moment(turn), turn.asked, turn.then, turn.said, turn.changed.iter().map(String::as_str).collect::<Vec<_>>().join("\n")).to_lowercase();
-                words.iter().all(|word| text.contains(word))
-            };
-            let found: Vec<String> = turns.iter().filter(holds).take(top).map(|turn| trail.whole(turn, usize::MAX)).collect();
+            let found: Vec<&trail::Turn> = turns.iter().filter(|turn| turn.holds(&words)).take(top).copied().collect();
+            let standing = trail.standing(&found);
+            let found: Vec<String> = found.iter().map(|turn| trail.whole(turn, usize::MAX, &standing)).collect();
             if found.is_empty() {
-                eprintln!("No session in {} {}", repo.display(), if words.is_empty() { "ended with an answer.".to_owned() } else { format!("speaks of {}.", words.join(" ")) });
+                let forgotten = trail.forgotten.iter().filter(|turn| turn.holds(&words)).count();
+                let hint = if forgotten > 0 { format!(" {forgotten} that you had forgotten can come back with --restore.") } else { String::new() };
+                eprintln!("No session in {} {}{hint}", repo.display(), if words.is_empty() { "ended with an answer.".to_owned() } else { format!("speaks of {}.", words.join(" ")) });
             } else {
                 println!("{}", found.join("\n\n"));
             }
         }
+        Command::Decisions { words, dropped, top, json } => decisions(&trail::Trail::read(&Repo::open(&repo)), &words, dropped, top, json)?,
         Command::Learn => signs::learn(&Repo::open(&repo))?,
         Command::Map => {
             let repo = Repo::open(&repo);
@@ -236,6 +261,56 @@ fn typed(path: &Path) -> String {
     let path = path.to_string_lossy();
     let plain = path.chars().all(|c| c.is_alphanumeric() || matches!(c, '/' | '.' | '-' | '_'));
     if plain { path.into_owned() } else { format!("'{}'", path.replace('\'', r"'\''")) }
+}
+
+/// Takes the talks with these words out of all that agents hear, or puts them back, and says which.
+fn change_forgotten(trail: &trail::Trail, words: &[String], forget: bool) -> anyhow::Result<ExitCode> {
+    let told = trail.all();
+    let found: Vec<&trail::Turn> = if forget { told.filter(|turn| turn.holds(words)).collect() } else { trail.forgotten.iter().filter(|turn| turn.holds(words)).collect() };
+    let about = if words.is_empty() { String::new() } else { format!(" with {}", words.join(" ")) };
+    if found.is_empty() {
+        eprintln!("There is no {}talk{about} here.", if forget { "" } else { "forgotten " });
+        return Ok(ExitCode::FAILURE);
+    }
+    forget::Forgotten::read().change(&found, forget)?;
+    let mut rows: Vec<String> = found.iter().map(|turn| format!("- {}: {}", trail::moment(turn), cut(&turn.asked, 110))).collect();
+    // A session that was gone on with holds its start once more.
+    rows.sort();
+    rows.dedup();
+    println!("Agents {} of {}:\n{}", if forget { "no longer hear" } else { "hear again" }, if rows.len() == 1 { "this talk".to_owned() } else { format!("these {} talks", rows.len()) }, rows.join("\n"));
+    if forget {
+        println!("\nThe logs are as they were. `trodden trail --restore {}` takes this back.", words.join(" "));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Prints what was decided, or what was tried and given up.
+fn decisions(trail: &trail::Trail, words: &[String], dropped: bool, top: usize, json: bool) -> anyhow::Result<()> {
+    let turns = trail.turns("");
+    let mut found = choice::list(&turns, |turn| if dropped { &turn.dropped } else { &turn.decided });
+    let words: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
+    found.retain(|decision| {
+        let text = format!("{}\n{}\n{}", decision.at, decision.asked, decision.text).to_lowercase();
+        words.iter().all(|word| text.contains(word))
+    });
+    let older = found.len().saturating_sub(top);
+    found.drain(..older);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&found)?);
+        return Ok(());
+    }
+    if found.is_empty() {
+        eprintln!("No session here {}{}.", if dropped { "says that something was tried and given up" } else { "says that something was decided" }, if words.is_empty() { String::new() } else { format!(" about {}", words.join(" ")) });
+        return Ok(());
+    }
+    if older > 0 {
+        println!("{older} older; use --top\n");
+    }
+    for decision in &found {
+        let replaced = decision.replaced.as_ref().map(|at| format!("\n    replaced {at}")).unwrap_or_default();
+        println!("{}  {}\n    asked: {}{replaced}", decision.at, decision.text, cut(decision.asked, 110));
+    }
+    Ok(())
 }
 
 fn check(file: &Path, places: &[PathBuf]) -> anyhow::Result<ExitCode> {

@@ -1,20 +1,23 @@
 //! A map of a project: the files that sessions needed most, with the names in
 //! each and the lines they are on.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use agent_sessions::words::{cut, line};
+use agent_sessions::seek::{heard, stems};
+use agent_sessions::words::{cut, line, typed};
+use rayon::prelude::*;
 use regex::Regex;
 
+use crate::errand::{is_chore, is_place};
 use crate::git::{collect, command};
 use crate::miss::is_tellable;
 use crate::repo::Repo;
-use crate::trail::Trail;
+use crate::trail::{Trail, named, telling};
 
 /// With fewer files than this a look around is as short as a map.
 const FEW: usize = 3;
@@ -25,6 +28,19 @@ const LARGE: u64 = 1_000_000;
 
 /// From so many thousand characters on, the size of a file is told.
 const SIZED: usize = 5;
+
+/// The first rows of the map are read. Those further down need a reminder when a request is about them.
+const SEEN: usize = 10;
+/// So many files go with a request, and so many are looked into for it.
+const FITTING: usize = 6;
+const LOOKED: usize = 300;
+/// A file fits when some words of the request lead to it, or a single one that is rarer.
+const FITS: f64 = 2.2;
+const ALONE: f64 = 2.9;
+/// Beside one that fits well, one that fits half as well is only noise.
+const BESIDE: f64 = 0.5;
+/// In a small project every word is rare. It is weighed as if it had this many files.
+const YOUNG: usize = 30;
 
 /// How a language starts something that has a name.
 fn names(extension: &str) -> Option<&'static Regex> {
@@ -93,7 +109,15 @@ fn is_made(file: &str, text: &str) -> bool {
     name.contains(".min.") || name.contains("-lock.") || MARKS.iter().any(|mark| top.contains(mark))
 }
 
-fn row(repo: &Path, file: &str) -> Option<String> {
+/// What the map says about a file.
+struct Sketch {
+    lines: usize,
+    size: usize,
+    about: Option<String>,
+    names: Vec<(String, usize)>,
+}
+
+fn sketch(repo: &Path, file: &str) -> Option<Sketch> {
     let path = repo.join(file);
     let names = names(path.extension()?.to_str()?)?;
     if path.metadata().ok()?.len() > LARGE {
@@ -103,39 +127,53 @@ fn row(repo: &Path, file: &str) -> Option<String> {
     if is_made(file, &text) {
         return None;
     }
-    let mut found = String::new();
+    let mut found = Vec::new();
     for (at, line) in text.lines().enumerate() {
         // What follows in a Rust file are its tests.
         if line == "#[cfg(test)]" {
             break;
         }
         let Some(name) = names.captures(line).and_then(|found| found.iter().skip(1).flatten().next()) else { continue };
+        found.push((name.as_str().to_owned(), at + 1));
+    }
+    Some(Sketch { lines: text.lines().count(), size: text.chars().count() / 1000, about: about(&text), names: found })
+}
+
+fn row(repo: &Path, file: &str) -> Option<String> {
+    let sketch = sketch(repo, file)?;
+    let mut found = String::new();
+    for (name, at) in &sketch.names {
         if found.len() > NAMES {
             found.push_str(" […]");
             break;
         }
-        found.push_str(&format!(" {}:{}", name.as_str(), at + 1));
+        found.push_str(&format!(" {name}:{at}"));
     }
-    let about = about(&text).map(|about| format!(" {about}")).unwrap_or_default();
+    let about = sketch.about.map(|about| format!(" {about}")).unwrap_or_default();
     let found = if found.is_empty() { found } else { format!("\n {found}") };
     // Only a file that fills much of an answer needs its size told.
-    let size = text.chars().count() / 1000;
-    let size = if size >= SIZED { format!(", {size}k") } else { String::new() };
-    Some(format!("{file} ({}{size}){about}{found}", text.lines().count()))
+    let size = if sketch.size >= SIZED { format!(", {}k", sketch.size) } else { String::new() };
+    Some(format!("{file} ({}{size}){about}{found}", sketch.lines))
+}
+
+/// The files that sessions needed, most first.
+fn worn(trail: &Trail) -> Vec<&str> {
+    let mut worn: Vec<(&str, usize)> = trail.worn().into_iter().filter(|(file, _)| is_tellable(file)).collect();
+    worn.sort_by_key(|(file, count)| (std::cmp::Reverse(*count), *file));
+    worn.into_iter().map(|(file, _)| file).collect()
 }
 
 /// The map, in at most `room` characters.
 pub fn draw(repo: &Repo, trail: &Trail, room: usize) -> Option<String> {
     const HEAD: &str = "Map of this project, the files that earlier sessions needed most first. Each name is followed by its line, as the files are now, so go straight to the place instead of searching for it first. In brackets are the lines of a file and, when it is long, its characters. When one call prints more than 30k characters, most of them are not shown and have to be read again, so add the sizes up first and read long files by line range.";
-    let mut worn: Vec<(&str, usize)> = trail.worn().into_iter().filter(|(file, _)| is_tellable(file)).collect();
-    worn.sort_by_key(|(file, count)| (std::cmp::Reverse(*count), *file));
-    let ignored = ignored(repo, &worn.iter().map(|(file, _)| *file).collect::<Vec<_>>());
-    worn.retain(|(file, _)| !ignored.contains(*file));
+    let mut worn = worn(trail);
+    let ignored = ignored(repo, &worn);
+    worn.retain(|file| !ignored.contains(*file));
     let mut left = room.checked_sub(HEAD.len())?;
     let mut rows = Vec::new();
     // Where case does not count, one file may have been opened under two names.
     let mut known = HashSet::new();
-    for (file, _) in worn {
+    for file in worn {
         if !known.insert(file.to_lowercase()) {
             continue;
         }
@@ -150,6 +188,88 @@ pub fn draw(repo: &Repo, trail: &Trail, room: usize) -> Option<String> {
         }
     }
     (rows.len() >= FEW).then(|| format!("{HEAD}\n{}", rows.join("\n")))
+}
+
+/// How well a file fits the words of a request, by its own name, by its folders or by what is in it.
+struct Leaf<'a> {
+    file: &'a str,
+    sketch: Sketch,
+    own: BTreeSet<String>,
+    around: BTreeSet<String>,
+    inside: BTreeSet<String>,
+}
+
+impl<'a> Leaf<'a> {
+    fn of(repo: &Path, file: &'a str) -> Option<Self> {
+        let sketch = sketch(repo, file)?;
+        let (folders, name) = file.rsplit_once('/').unwrap_or(("", file));
+        let inside = sketch.names.iter().flat_map(|(name, _)| stems(name)).chain(sketch.about.iter().flat_map(|about| stems(about))).collect();
+        Some(Self { file, own: stems(name.rsplit_once('.').map_or(name, |(name, _)| name)), around: stems(folders), inside, sketch })
+    }
+
+    fn holds(&self, word: &String) -> f64 {
+        if self.own.contains(word) {
+            1.0
+        } else if self.around.contains(word) {
+            0.7
+        } else if self.inside.contains(word) {
+            0.5
+        } else {
+            0.0
+        }
+    }
+
+    /// The file on one line, with the names in it that the request is about.
+    fn line(&self, words: &BTreeMap<String, f64>) -> String {
+        let fitting = self.sketch.names.iter().filter(|(name, _)| stems(name).iter().any(|word| words.contains_key(word)));
+        let names: Vec<String> = fitting.take(4).map(|(name, at)| format!("{name}:{at}")).collect();
+        let about = self.sketch.about.as_ref().map(|about| format!(" {}", cut(about, 90))).unwrap_or_default();
+        let names = if names.is_empty() { String::new() } else { format!(" - {}", names.join(" ")) };
+        format!("- {} ({}){about}{names}", self.file, self.sketch.lines)
+    }
+}
+
+/// The files further down the map that a request is about: by their names, by
+/// what is in them, or because sessions with such a request needed them, as
+/// `needed` has it. The first request with a subject gets them.
+pub fn fitting(repo: &Repo, trail: &Trail, asked: &str, needed: &BTreeMap<&str, f64>, log: &str) -> Option<String> {
+    const HEAD: &str = "Files on the map that this request may be about, as they are now:";
+    let asked = line(&typed(asked));
+    let words = telling(&asked);
+    // `moves.rs` may be meant by a word that says nothing alone.
+    let plain = |word: &String| is_chore(word) || is_place(word);
+    if stems(&asked).len() < 3 || words.iter().all(plain) || heard(log, HEAD) {
+        return None;
+    }
+    let mut known = HashSet::new();
+    let mut worn: Vec<&str> = worn(trail).into_iter().filter(|file| known.insert(file.to_lowercase())).collect();
+    let first: Vec<&str> = worn.iter().take(SEEN).copied().collect();
+    // In a folder of several projects, one that names a project is about the files of that one.
+    let owners: Vec<String> = worn.iter().map(|file| repo.owner(file)).collect();
+    let (meant, names) = named(&asked, &owners.iter().filter(|owner| !owner.is_empty()).map(String::as_str).collect());
+    if !meant.is_empty() {
+        let mut owner = owners.iter();
+        worn.retain(|_| owner.next().is_some_and(|owner| meant.contains(owner.as_str())));
+    }
+    let leaves: Vec<Leaf> = worn[..worn.len().min(LOOKED)].par_iter().filter_map(|file| Leaf::of(repo, file)).collect();
+    let all = leaves.len().max(YOUNG) as f64;
+    let worth = |word: &String| {
+        let count = leaves.iter().filter(|leaf| leaf.holds(word) > 0.0).count();
+        if count == 0 { 0.0 } else { (all / count as f64).ln() * if plain(word) { 0.5 } else { 1.0 } }
+    };
+    let words: BTreeMap<String, f64> = words.into_iter().filter(|word| !names.contains(word)).map(|word| (worth(&word), word)).filter(|(worth, _)| *worth > 0.0).map(|(worth, word)| (word, worth)).collect();
+    let score = |leaf: &Leaf| {
+        let hits: Vec<f64> = words.iter().map(|(word, worth)| worth * leaf.holds(word)).chain(needed.get(leaf.file).copied()).filter(|hit| *hit > 0.0).collect();
+        let score = hits.iter().sum::<f64>();
+        (score >= if hits.len() > 1 { FITS } else { ALONE }).then_some(score)
+    };
+    let mut found: Vec<(f64, &Leaf)> = leaves.iter().filter_map(|leaf| Some((score(leaf)?, leaf))).collect();
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let least = found.first()?.0 * BESIDE;
+    found.retain(|(score, leaf)| *score >= least && !first.contains(&leaf.file));
+    let ignored = ignored(repo, &found.iter().map(|(_, leaf)| leaf.file).collect::<Vec<_>>());
+    let rows: Vec<String> = found.iter().filter(|(_, leaf)| !ignored.contains(leaf.file)).take(FITTING).map(|(_, leaf)| leaf.line(&words)).collect();
+    (!rows.is_empty()).then(|| format!("{HEAD}\n{}", rows.join("\n")))
 }
 
 #[cfg(test)]
