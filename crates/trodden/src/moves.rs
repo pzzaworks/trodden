@@ -160,9 +160,9 @@ mod tests {
         commit();
         shift("src", "lib");
         commit();
-        shift("lib", "größe");
+        shift("lib", "αβγ");
         commit();
-        shift("größe/a.ts", "größe/first.ts");
+        shift("αβγ/a.ts", "αβγ/first.ts");
         commit();
         std::fs::create_dir(dir.path().join("docs")).unwrap();
         for name in ["one", "two"] {
@@ -172,11 +172,11 @@ mod tests {
         shift("docs", "notes");
         commit();
         let all = moves(dir.path());
-        assert_eq!((all.len(), all["src/a.ts"].as_str(), all["docs"].as_str()), (10, "größe/first.ts", "notes"), "{all:?}");
+        assert_eq!((all.len(), all["src/a.ts"].as_str(), all["docs"].as_str()), (10, "αβγ/first.ts", "notes"), "{all:?}");
         for (old, new) in &all {
             assert_eq!(moved(dir.path(), old).as_ref(), Some(new), "{old}");
         }
-        assert_eq!((moved(dir.path(), "src/d.ts"), moved(dir.path(), "größe/b.ts")), (None, None));
+        assert_eq!((moved(dir.path(), "src/d.ts"), moved(dir.path(), "αβγ/b.ts")), (None, None));
     }
 
     #[test]

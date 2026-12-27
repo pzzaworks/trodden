@@ -219,8 +219,8 @@ mod tests {
 
     #[test]
     fn a_file_is_named_as_people_write_it() {
-        let dir = history(&[&[("größe.ts", "const oldSize = 1;\n")], &[("größe.ts", "const newSize = 1;\n")]]);
-        assert!(matches!(&fates(dir.path(), "oldSize")[..], [Fate::Renamed { file, .. }] if file == "größe.ts"));
+        let dir = history(&[&[("αβγ.ts", "const oldSize = 1;\n")], &[("αβγ.ts", "const newSize = 1;\n")]]);
+        assert!(matches!(&fates(dir.path(), "oldSize")[..], [Fate::Renamed { file, .. }] if file == "αβγ.ts"));
     }
 
     #[test]

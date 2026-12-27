@@ -83,10 +83,10 @@ impl Shop {
 /// Errands of a month, so that there is something to choose from.
 fn errands(shop: &Shop) {
     for (day, (asked, said)) in [
-        ("Die Schrift im Kopf ist zu klein, mach sie grösser", "Die Schrift im Kopf hat jetzt 18 Pixel, und auf dem Telefon 16. Der Rest der Seite ist gleich geblieben."),
+        ("the letters in the header are too small, make them larger", "The letters in the header have 18 pixels now, and 16 on a phone. The rest of the page stayed as it was."),
         ("the footer has two contact links, remove one", "The second contact link in the footer is gone. It was a copy from the old layout, and nothing else used it."),
-        ("favicon bulanık çıkıyor, düzelt", "Favicon artık 32 ve 180 piksel olarak iki boyda üretiliyor. Bulanıklık tek boydan geliyordu, tarayıcı onu büyütüyordu."),
-        ("el pie de la web tapa el botón en el móvil", "El pie ya no tapa el botón en el móvil. Era un margen negativo de una versión anterior, lo he quitado."),
+        ("favicon zorpa velunta, drizo", "Favicon kemta 32 mi 180 palo rin sovade tik. Zorpa mako rin velunta, drizo kemta palo sovade tik mako."),
+        ("漢字仮名 favicon 漢字", "漢字仮名交文漢字仮名交文漢字仮名交文漢字仮名交文 32 漢字仮名交文漢字仮名交文漢字仮名交文漢字仮名交文 180 漢字"),
     ].into_iter().enumerate() {
         shop.session(20 + day, &[User(asked), Change("web/layout.css"), Agent(said)]);
     }
@@ -111,7 +111,7 @@ fn the_answer_survives_a_report_and_the_later_decision_comes_last() {
     let at = |text: &str| said.find(text).unwrap_or_else(|| panic!("{text} is missing:\n{said}"));
     assert!(at("A seat is held for 15 minutes") < at("`HOLD = 25` for everybody"), "{said}");
     assert!(at("Changed again since then: web/hold.ts") < at("`HOLD = 25`"), "the first answer is no longer what the file says:\n{said}");
-    assert!(!said.contains("favicon") && !said.contains("Schrift"), "{said}");
+    assert!(!said.contains("favicon") && !said.contains("header"), "{said}");
 }
 
 #[test]
@@ -119,17 +119,17 @@ fn work_that_was_cut_off_goes_on_where_it_stood() {
     let shop = Shop::new();
     errands(&shop);
     shop.session(3, &[
-        User("arşivdeki menüleri yeni sisteme taşı, 2024 ve 2025 excel dosyaları"),
-        Agent("Dosyaların biçimine bakıyorum."),
+        User("ävrodek mönületa zo kemtavi drizo, 2024 mi 2025 excel palotar"),
+        Agent("Palotar mi sovade tik."),
         Change("scripts/archive.ts"),
-        Agent("2024'ün 44 dosyası yüklendi, 2025'e geçiyorum."),
+        Agent("2024'zo 44 palotar rinova, 2025'mi drizo."),
         Change("scripts/archive.ts"),
-        Agent("2025'in 19. haftasına kadar yüklendi."),
+        Agent("2025'zo 19. velunta rinova."),
         Change("scripts/archive.ts"),
         Limit,
     ]);
-    // Typed without the marks, and with other endings.
-    let said = shop.ask("arsiv menuleri yarim kalmisti ya, kaldigi yerden devam et");
-    assert!(said.contains("Not finished: The session ended before this was done.") && said.contains("- 2025'in 19. haftasına kadar yüklendi."), "{said}");
-    assert_eq!(shop.ask("Schreib bitte einen Text für die Startseite"), "", "nobody spoke of that");
+    // Typed without the marks, and with other endings, in a language that nobody here knows.
+    let said = shop.ask("avrodu monulevi sovade mako ya, tika palorun zemi");
+    assert!(said.contains("Not finished: The session ended before this was done.") && said.contains("- 2025'zo 19. velunta rinova."), "{said}");
+    assert!(!shop.ask("Krumo fendi stalopi brentu").contains("rinova"), "nobody spoke of that");
 }

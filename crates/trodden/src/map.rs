@@ -17,7 +17,7 @@ use crate::errand::{is_chore, is_place};
 use crate::git::{collect, command};
 use crate::miss::is_tellable;
 use crate::repo::Repo;
-use crate::trail::{Trail, named, telling};
+use crate::trail::{self, Trail, named, telling};
 
 /// With fewer files than this a look around is as short as a map.
 const FEW: usize = 3;
@@ -229,9 +229,7 @@ impl<'a> Leaf<'a> {
     }
 }
 
-/// The files further down the map that a request is about: by their names, by
-/// what is in them, or because sessions with such a request needed them, as
-/// `needed` has it. The first request with a subject gets them.
+/// The files further down the map that a request is about. The first request with a subject gets them.
 pub fn fitting(repo: &Repo, trail: &Trail, asked: &str, needed: &BTreeMap<&str, f64>, log: &str) -> Option<String> {
     const HEAD: &str = "Files on the map that this request may be about, as they are now:";
     let asked = line(&typed(asked));
@@ -241,12 +239,27 @@ pub fn fitting(repo: &Repo, trail: &Trail, asked: &str, needed: &BTreeMap<&str, 
     if stems(&asked).len() < 3 || words.iter().all(plain) || heard(log, HEAD) {
         return None;
     }
+    let rows = closest(repo, trail, &asked, needed, SEEN, |score, hits| score >= if hits > 1 { FITS } else { ALONE });
+    (!rows.is_empty()).then(|| format!("{HEAD}\n{}", rows.join("\n")))
+}
+
+/// The files on the map that fit these words best, for an agent that asks.
+pub fn find(repo: &Repo, trail: &Trail, asked: &str) -> Vec<String> {
+    closest(repo, trail, asked, &trail::recall(trail, "", asked, "").needed, 0, |_, _| true)
+}
+
+/// The files that have the most to do with a text: by their names, by what is
+/// in them, or because sessions with such a request needed them, as `needed`
+/// has it. Those among the first `seen` of the map are left out.
+fn closest(repo: &Repo, trail: &Trail, asked: &str, needed: &BTreeMap<&str, f64>, seen: usize, fits: impl Fn(f64, usize) -> bool) -> Vec<String> {
+    let words = telling(asked);
+    let plain = |word: &String| is_chore(word) || is_place(word);
     let mut known = HashSet::new();
     let mut worn: Vec<&str> = worn(trail).into_iter().filter(|file| known.insert(file.to_lowercase())).collect();
-    let first: Vec<&str> = worn.iter().take(SEEN).copied().collect();
+    let first: Vec<&str> = worn.iter().take(seen).copied().collect();
     // In a folder of several projects, one that names a project is about the files of that one.
     let owners: Vec<String> = worn.iter().map(|file| repo.owner(file)).collect();
-    let (meant, names) = named(&asked, &owners.iter().filter(|owner| !owner.is_empty()).map(String::as_str).collect());
+    let (meant, names) = named(asked, &owners.iter().filter(|owner| !owner.is_empty()).map(String::as_str).collect());
     if !meant.is_empty() {
         let mut owner = owners.iter();
         worn.retain(|_| owner.next().is_some_and(|owner| meant.contains(owner.as_str())));
@@ -261,15 +274,14 @@ pub fn fitting(repo: &Repo, trail: &Trail, asked: &str, needed: &BTreeMap<&str, 
     let score = |leaf: &Leaf| {
         let hits: Vec<f64> = words.iter().map(|(word, worth)| worth * leaf.holds(word)).chain(needed.get(leaf.file).copied()).filter(|hit| *hit > 0.0).collect();
         let score = hits.iter().sum::<f64>();
-        (score >= if hits.len() > 1 { FITS } else { ALONE }).then_some(score)
+        (score > 0.0 && fits(score, hits.len())).then_some(score)
     };
     let mut found: Vec<(f64, &Leaf)> = leaves.iter().filter_map(|leaf| Some((score(leaf)?, leaf))).collect();
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let least = found.first()?.0 * BESIDE;
+    let least = found.first().map_or(0.0, |best| best.0) * BESIDE;
     found.retain(|(score, leaf)| *score >= least && !first.contains(&leaf.file));
     let ignored = ignored(repo, &found.iter().map(|(_, leaf)| leaf.file).collect::<Vec<_>>());
-    let rows: Vec<String> = found.iter().filter(|(_, leaf)| !ignored.contains(leaf.file)).take(FITTING).map(|(_, leaf)| leaf.line(&words)).collect();
-    (!rows.is_empty()).then(|| format!("{HEAD}\n{}", rows.join("\n")))
+    found.iter().filter(|(_, leaf)| !ignored.contains(leaf.file)).take(FITTING).map(|(_, leaf)| leaf.line(&words)).collect()
 }
 
 #[cfg(test)]

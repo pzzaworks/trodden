@@ -102,7 +102,10 @@ enum Command {
         json: bool,
     },
     /// Show the files that sessions needed most, with the names in them.
-    Map,
+    Map {
+        /// Only the few that fit these words best.
+        words: Vec<String>,
+    },
     /// A hook that tells an agent where things are: as it starts, and after a wrong guess.
     Nudge {
         #[arg(long)]
@@ -197,14 +200,32 @@ fn main() -> anyhow::Result<ExitCode> {
             if found.is_empty() {
                 let forgotten = trail.forgotten.iter().filter(|turn| turn.holds(&words)).count();
                 let hint = if forgotten > 0 { format!(" {forgotten} that you had forgotten can come back with --restore.") } else { String::new() };
-                eprintln!("No session in {} {}{hint}", repo.display(), if words.is_empty() { "ended with an answer.".to_owned() } else { format!("speaks of {}.", words.join(" ")) });
+                let closest = trail.closest(&words.join(" "));
+                let Some((best, others)) = closest.split_first().filter(|_| forgotten == 0) else {
+                    eprintln!("No session in {} {}{hint}", repo.display(), if words.is_empty() { "ended with an answer.".to_owned() } else { format!("speaks of {}.", words.join(" ")) });
+                    return Ok(ExitCode::SUCCESS);
+                };
+                println!("No talk holds all of these words. The closest:\n\n{}", trail.whole(best, usize::MAX, &trail.standing(&[*best])));
+                let others: Vec<String> = others.iter().take(top.saturating_sub(1)).map(|turn| format!("- {}: {}", trail::moment(turn), cut(&turn.asked, 110))).collect();
+                if !others.is_empty() {
+                    println!("\nOthers, by day and time:\n{}", others.join("\n"));
+                }
             } else {
                 println!("{}", found.join("\n\n"));
             }
         }
         Command::Decisions { words, dropped, top, json } => decisions(&trail::Trail::read(&Repo::open(&repo)), &words, dropped, top, json)?,
         Command::Learn => signs::learn(&Repo::open(&repo))?,
-        Command::Map => {
+        Command::Map { words } if !words.is_empty() => {
+            let (repo, words) = (Repo::open(&repo), words.join(" "));
+            let found = map::find(&repo, &trail::Trail::read(&repo), &words);
+            if found.is_empty() {
+                eprintln!("No file that sessions have opened here fits {words}.");
+            } else {
+                println!("{}", found.join("\n"));
+            }
+        }
+        Command::Map { .. } => {
             let repo = Repo::open(&repo);
             match map::draw(&repo, &trail::Trail::read(&repo), trail::ROOM) {
                 Some(map) => println!("{map}"),

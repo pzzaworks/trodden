@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use agent_sessions::seek::{EMPTY, heard, plain, stems};
+use agent_sessions::seek::{EMPTY, heard, length, plain, stems, weight};
 use agent_sessions::words::{cut, hide, line, typed, visible};
 use agent_sessions::{EventKind, Session, pages};
 use rayon::prelude::*;
@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::choice;
 use crate::commits::{self, Commit, Standing};
-use crate::errand::{is_chore, is_place};
+use crate::errand::{is_chore, is_english, is_place};
 use crate::forget::Forgotten;
 use crate::git;
 use crate::miss::{changed, folders, opened};
@@ -45,27 +45,26 @@ const REFERRED: f64 = 2.5;
 const COVERED: f64 = 0.25;
 /// Who points back means one of the talks, so this much will do.
 const NAMED_BACK: f64 = 0.1;
+/// Nothing tells in another language whether somebody points back or wants an errand done.
+/// There one word that no other talk holds will do, and what is not surely about it is only named.
+const LIKELY: f64 = 3.4;
+const LIKELY_COVERED: f64 = 0.15;
+const SURE: f64 = 7.0;
 /// In a young project every word is rare. It is weighed as if there had been this many requests.
 const YOUNG: usize = 30;
 /// How people point back at a talk. The words say that there was one, not what it was about.
-const BACK: &[&str] = &[
-    "discu", "agree", "talke", "propo", "sugge", "plann", "settl", "decid", "worke", "earli", "previ", "befor", "yeste", "said", "menti",
-    "konus", "anlas", "dedig", "dedik", "soyle", "planl", "oncek", "bespr", "verei", "gepla", "acord", "habla", "conve",
-];
+const BACK: &[&str] = &["discu", "agree", "talke", "propo", "sugge", "plann", "settl", "decid", "worke", "earli", "previ", "befor", "yeste", "said", "menti"];
 /// How a user asks for the rest of something that was cut off.
-const REST: &[&str] = &["conti", "finis", "stopp", "resum", "unfin", "rest", "remai", "left", "devam", "yarim", "kaldi", "kalmi", "bitir", "kalan", "tamam", "weite", "ferti", "segui", "sigue", "reste", "repre", "fini"];
+const REST: &[&str] = &["conti", "finis", "stopp", "resum", "unfin", "rest", "remai", "left"];
 /// And in words that are each too short to say it.
 const GO_ON: &[[&str; 3]] = &[["go", "on", "with"], ["carry", "on", "with"], ["get", "on", "with"]];
 /// How people ask how far something is.
-const STATUS: &[&str] = &["statu", "lates", "recen", "durum", "stand", "zulet", "ultim", "derni", "laats"];
-/// And where. Two words are enough then: "nerede kalmıştık?"
-const WHERE: &[&str] = &["where", "nered", "nerde", "donde", "onde", "dove", "waar"];
+const STATUS: &[&str] = &["statu", "lates", "recen"];
+/// And where. Two words are enough then: "where were we?"
+const WHERE: &[&str] = &["where"];
 /// What else keeps a talk going and says nothing about its subject.
 const SMALL: &[&str] = &[
-    "last", "today", "progr", "son", "dun", "bugun", "geste", "ayer", "sure", "good", "great", "nice", "fine", "right", "exact", "perfe", "super", "thank", "hey", "hello", "keep", "going", "ahead", "try", "long", "take", "ready", "soon", "wait", "still", "leave", "off", "doing", "everyt",
-    "evet", "hayir", "hadi", "haydi", "tabi", "tabii", "guzel", "aynen", "peki", "bekle", "bekli", "bitti", "biter", "bitec", "bitin", "halle", "yapar", "yapiy", "zaman", "haber", "ver", "vardi", "acaba", "degil", "yerde", "edeli", "edeyi", "edere", "etmey", "misin", "tesek", "sagol", "oyle", "hepsi", "olmal",
-    "gut", "danke", "genau", "klar", "gerne", "warte", "heute", "stehe", "geht",
-    "vale", "claro", "graci", "bueno", "sigam", "queda", "obrig", "merci", "accor", "parfa", "aujou", "grazi", "bene", "avant", "goed", "dank", "graag",
+    "last", "today", "progr", "sure", "good", "great", "nice", "fine", "right", "exact", "perfe", "super", "thank", "hey", "hello", "keep", "going", "ahead", "try", "long", "take", "ready", "soon", "wait", "still", "leave", "off", "doing", "everyt",
 ];
 /// Words that a user puts into so large a part of all messages are a habit.
 const HABIT: f64 = 0.2;
@@ -75,8 +74,9 @@ const TOGETHER: f64 = 0.6;
 const LINE: f64 = 4.5;
 /// A plan is longer than the answer to a question.
 const PLAN: usize = 600;
-/// So many talks are only named, with the line that fits best.
+/// So many talks are only named, with the line that fits best, and so many when none is surely about it.
 const NAMED: usize = 5;
+const MAYBE: usize = 3;
 const GIST: usize = 300;
 /// So many decisions, and so many things that were given up, are told with one talk.
 const NOTES: usize = 2;
@@ -145,13 +145,15 @@ struct Open {
     steps: Vec<String>,
     /// What is not done on the agent's own list.
     list: Vec<String>,
+    /// Sentences between its steps that say what it tried and gave up.
+    tried: Vec<String>,
     busy: bool,
 }
 
 impl Open {
     fn new(at: String, asked: String, then: String, own: &str, answers: bool) -> Self {
         let turn = Turn { since: at.clone(), at, asked, then, decided: choice::ordered(own, answers), ..Turn::default() };
-        Self { turn, words: String::new(), answers: Vec::new(), steps: Vec::new(), list: Vec::new(), busy: true }
+        Self { turn, words: String::new(), answers: Vec::new(), steps: Vec::new(), list: Vec::new(), tried: Vec::new(), busy: true }
     }
 
     fn says(&mut self, text: &str) {
@@ -171,7 +173,8 @@ impl Open {
 
     fn works(&mut self, input: &Value) {
         let words = std::mem::take(&mut self.words);
-        self.turn.dropped.extend(choice::dropped(&words));
+        self.marks(&words);
+        self.tried.extend(choice::dropped(&words));
         self.steps.extend(words.lines().find(|line| !line.trim().is_empty()).map(str::to_owned));
         self.busy = true;
         // `TodoWrite` and `todowrite` keep "todos", `update_plan` a "plan".
@@ -181,11 +184,27 @@ impl Open {
         }
     }
 
+    /// Keeps what the agent marked in its words as decided or given up.
+    fn marks(&mut self, words: &str) {
+        let [decided, dropped] = choice::marked(words);
+        self.turn.decided.extend(decided);
+        self.turn.dropped.extend(dropped);
+    }
+
     /// The turn as it is kept. `last` is the one its session ended with.
     fn close(mut self, last: bool) -> Turn {
         self.waits();
-        self.turn.decided.extend(self.answers.iter().flat_map(|text| choice::chosen(text)));
-        self.turn.dropped.extend(self.answers.iter().flat_map(|text| choice::dropped(text)));
+        let ordered = self.turn.decided.len();
+        let answers = std::mem::take(&mut self.answers);
+        answers.iter().for_each(|text| self.marks(text));
+        // An agent that marks what was settled has said it all. Only without a mark its sentences are looked at.
+        if self.turn.decided.len() == ordered {
+            self.turn.decided.extend(answers.iter().flat_map(|text| choice::chosen(text)));
+        }
+        if self.turn.dropped.is_empty() {
+            let tried = std::mem::take(&mut self.tried);
+            self.turn.dropped = tried.into_iter().chain(answers.iter().flat_map(|text| choice::dropped(text))).collect();
+        }
         if last && self.busy && !(self.steps.is_empty() && self.turn.changed.is_empty()) {
             let from = self.steps.len().saturating_sub(STEPS);
             let list = |items: &[String]| items.iter().map(|item| format!("\n- {}", cut(&hide(&line(item)), 220))).collect::<String>();
@@ -194,7 +213,7 @@ impl Open {
                 self.turn.left.push_str(&format!("\nStill open on its list:{}", list(&self.list[..self.list.len().min(8)])));
             }
         }
-        self.turn.said = cut(&hide(visible(&ending(&self.answers)).trim()), NEWEST);
+        self.turn.said = cut(&hide(visible(&ending(&answers)).trim()), NEWEST);
         self.turn
     }
 }
@@ -289,7 +308,7 @@ fn walked(session: &Session, repo: &Repo) -> Walked {
         }
         // A session above the project may have been about another one.
         let ours = inside || !turn.opened.is_empty() || !turn.changed.is_empty();
-        if ours && (turn.said.chars().count() >= TELLING || !turn.left.is_empty()) {
+        if ours && (length(&turn.said) >= TELLING || choice::marked(&turn.said).iter().any(|marks| !marks.is_empty()) || !turn.left.is_empty()) {
             out.turns.push(turn);
             return;
         }
@@ -308,7 +327,7 @@ fn walked(session: &Session, repo: &Repo) -> Walked {
                 let whole = typed(text);
                 let own = cut(&hide(&line(&whole)), 400);
                 let words = telling(&own).difference(&habits).count();
-                let size = own.chars().count();
+                let size = length(&own);
                 let goes_on = !head.is_empty() && (size < GOES_ON || size < SHORT && words < OWN);
                 let then = if goes_on && (words > 0 || own.contains(|c: char| c.is_ascii_digit())) { own.clone() } else { String::new() };
                 let answers = !head.is_empty();
@@ -452,6 +471,17 @@ impl Trail {
         out
     }
 
+    /// The turns that have the most to do with these words, best first.
+    pub fn closest(&self, words: &str) -> Vec<&Turn> {
+        let turns = self.turns("");
+        let (shelf, words) = (Shelf::new(&turns, true), stems(words));
+        let mut found: Vec<(f64, &Turn)> = turns.iter().enumerate().map(|(at, turn)| (words.iter().map(|word| shelf.worth(word) * shelf.words[at].share(word)).sum(), *turn)).filter(|(worth, _)| *worth > 0.0).collect();
+        // The sort keeps the newest first among equals.
+        found.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let least = found.first().map_or(0.0, |best| best.0) * HALF;
+        found.into_iter().take_while(|(worth, _)| *worth >= least).map(|(_, turn)| turn).collect()
+    }
+
     /// How often each file was needed. Changing one says more than opening it.
     pub fn worn(&self) -> BTreeMap<&str, usize> {
         let mut out: BTreeMap<&str, usize> = BTreeMap::new();
@@ -487,7 +517,7 @@ fn short(turn: &Turn) -> String {
 pub fn tell(trail: &Trail, own: &str) -> Option<String> {
     const HEAD: &str = "What earlier sessions in this project did and found out, newest first, in the words they ended with. The user may refer to it without saying so. Build on it instead of searching for the same thing again, and do not try again what it says did not work. Open a place it names when you need its code; lines may have moved since.";
     let turns = trail.turns(own);
-    let mut left = ROOM - HEAD.chars().count();
+    let mut left = ROOM - HEAD.chars().count() - choice::ASK.len() - 2;
     let mut out = vec![HEAD.to_owned()];
     let first: Vec<(&Turn, usize)> = turns.iter().take(FULL).enumerate().map(|(at, turn)| (*turn, if at == 0 { NEWEST } else { OLDER })).collect();
     let standing = trail.standing(&turns[..first.len()]);
@@ -523,7 +553,7 @@ pub fn tell(trail: &Trail, own: &str) -> Option<String> {
 
 /// A long answer that changed no file: something was worked out and may still have to be done.
 fn is_plan(turn: &Turn) -> bool {
-    turn.changed.is_empty() && turn.said.chars().count() > PLAN
+    turn.changed.is_empty() && length(&turn.said) > PLAN
 }
 
 /// The words of one turn, to find it by and to find others by it.
@@ -565,7 +595,8 @@ struct Shelf {
 }
 
 impl Shelf {
-    fn new(turns: &[&Turn]) -> Self {
+    /// `english` says in which language they are looked through.
+    fn new(turns: &[&Turn], english: bool) -> Self {
         let words: Vec<Words> = turns.iter().map(|turn| Words::of(turn)).collect();
         let mut count: BTreeMap<String, usize> = BTreeMap::new();
         for words in &words {
@@ -573,9 +604,10 @@ impl Shelf {
                 *count.entry(word.clone()).or_default() += 1;
             }
         }
-        let all = turns.len().max(YOUNG) as f64;
+        // What stands in every sentence of a language is rare among talks in another one.
+        let all = if english { turns.len() } else { turns.iter().filter(|turn| !is_english(&turn.asked)).count() }.max(YOUNG) as f64;
         // A word of many talks says less than a rare one, but it still tells two of them apart.
-        let worth = count.into_iter().filter(|(word, _)| !EMPTY.contains(&word.as_str())).map(|(word, count)| (word, (all / count as f64).ln())).collect();
+        let worth = count.into_iter().filter(|(word, _)| !EMPTY.contains(&word.as_str())).map(|(word, count)| (weight(&word) * (all / count as f64).ln().max(0.0), word)).map(|(worth, word)| (word, worth)).collect();
         let mut touched: BTreeMap<String, usize> = BTreeMap::new();
         for file in turns.iter().flat_map(|turn| &turn.changed) {
             *touched.entry(file.clone()).or_default() += 1;
@@ -682,11 +714,14 @@ fn about<'a>(turns: &[&'a Turn], asked: &str) -> Found<'a> {
     if telling(asked).is_subset(&names) && (referred || rest || asks) {
         return latest(turns, &mine);
     }
-    let shelf = Shelf::new(turns);
-    let least = if referred || rest { REFERRED } else { RELATED };
+    let english = is_english(asked);
+    let shelf = Shelf::new(turns, english);
+    let least = if referred || rest { REFERRED } else if english { RELATED } else { LIKELY };
     // Who speaks of no talk and hardly names a thing wants a small errand done.
     let (places, things): (Vec<String>, Vec<String>) = telling(asked).into_iter().filter(|word| !names.contains(word) && !is_chore(word)).partition(|word| is_place(word));
-    let errand = !(referred || rest || asks) && things.len() < SUBJECT && (names.is_empty() || places.len() < SUBJECT);
+    // In another language nothing tells what is a thing, but one that no talk ever held is none of theirs.
+    let named_things = if english { things.len() >= SUBJECT } else { things.iter().any(|word| shelf.worth(word) > 0.0) };
+    let errand = !(referred || rest || asks || named_things) && (names.is_empty() || places.len() < SUBJECT);
     let empty = |word: &String| names.contains(word) || BACK.contains(&word.as_str()) || errand && is_chore(word);
     let mut words: BTreeMap<String, f64> = request.into_iter().filter(|word| !empty(word)).map(|word| (shelf.worth(&word), word)).filter(|(worth, _)| *worth > 0.0).map(|(worth, word)| (word, worth)).collect();
     if mine.is_empty() && owners.len() > 1 {
@@ -705,7 +740,7 @@ fn about<'a>(turns: &[&'a Turn], asked: &str) -> Found<'a> {
     let single = errand && words.len() == 1;
     let about_it = |at: usize| !single || whole >= whole_of(at) * MAINLY;
     // Who points back means one of the talks, so one word of it may do.
-    let enough = |hit: &[f64]| (referred || rest || single || hit.len() > 1) && hit.iter().sum::<f64>() >= whole * if referred || rest { NAMED_BACK } else { COVERED };
+    let enough = |hit: &[f64]| (referred || rest || single || !english || hit.len() > 1) && hit.iter().sum::<f64>() >= whole * if referred || rest { NAMED_BACK } else if english { COVERED } else { LIKELY_COVERED };
     let line_of = |at: usize| {
         let fits = |text: &str| {
             let held = stems(text);
@@ -721,7 +756,7 @@ fn about<'a>(turns: &[&'a Turn], asked: &str) -> Found<'a> {
     let value = |at: usize| best[at].0 * TOGETHER + words.iter().filter(|(word, _)| counts(at, word)).map(|(word, worth)| worth * shelf.words[at].share(word)).sum::<f64>() + bonus[at];
     let likely = |turn: &Turn| match turn.left.is_empty() {
         // Work that was cut off is what somebody means who wants the rest of it.
-        false if rest && !asks => 3.0,
+        false if (rest || !english) && !asks => 3.0,
         true if !(referred && is_plan(turn)) => 1.0,
         _ => 1.4,
     };
@@ -744,12 +779,13 @@ fn about<'a>(turns: &[&'a Turn], asked: &str) -> Found<'a> {
     }
     let last = found.first().map_or(0, |(_, at)| day(turns[*at]));
     let current = |at: &usize| !asks || day(turns[*at]) + WEEK >= last;
-    let near: Vec<usize> = found[..good].iter().filter(|(_, at)| current(at)).take(SEEDS).map(|(_, at)| *at).collect();
+    let sure = if english || referred || rest { least } else { least.max(SURE) };
+    let near: Vec<usize> = found[..good].iter().filter(|(value, at)| *value >= sure && current(at)).take(SEEDS).map(|(_, at)| *at).collect();
     // A decision is often changed in other words than it was made in, but the two are about the same.
     let mut later: Vec<(f64, usize)> = Vec::new();
     // A line that fits very well stands for its turn here.
-    for seed in near.iter().copied().chain(found.iter().filter(|(value, at)| *value >= least * HALF && !near.contains(at) && current(at)).take(SEEDS - near.len()).map(|(_, at)| *at)) {
-        let after = (0..turns.len()).filter(|at| !errand && turns[*at].at > turns[seed].at && !near.contains(at) && ours(at));
+    for seed in near.iter().copied().chain(found.iter().filter(|(value, at)| *value >= sure * HALF && !near.contains(at) && current(at)).take(SEEDS - near.len()).map(|(_, at)| *at)) {
+        let after = (0..turns.len()).filter(|at| !errand && (english || !near.is_empty()) && turns[*at].at > turns[seed].at && !near.contains(at) && ours(at));
         later.extend(after.map(|at| (shelf.alike(seed, at), at)).filter(|(alike, _)| *alike >= ALIKE));
     }
     later.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -879,22 +915,39 @@ fn notes(turn: &Turn, words: &BTreeMap<String, f64>, said: &str, replaced: &BTre
 pub struct Recalled<'a> {
     /// How earlier talks about it ended.
     pub text: Option<String>,
-    /// How much they needed each file.
+    /// How much they needed each file. Empty when none is surely about it.
     pub needed: BTreeMap<&'a str, f64>,
+}
+
+/// What to do when a request says nothing to us: the agent knows what it means,
+/// and how the code and the earlier talks would say it. It is told once.
+pub fn hint(trail: &Trail, own: &str, asked: &str, log: &str) -> Option<String> {
+    const HINT: &str = "If this goes on with earlier work or needs a file you cannot name, ask once with the same thing in the words of the code or of the earlier talks: `trodden trail <words>` finds talks, `trodden map <words>` files. Otherwise just go ahead.";
+    let asked = line(&typed(asked));
+    let things = telling(&asked).iter().filter(|word| !is_chore(word) && !is_place(word)).count();
+    // What the session has heard already needs no search.
+    let more = || trail.turns(own).iter().any(|turn| !begun(turn, log));
+    (things > SUBJECT && !heard(log, HINT) && more()).then(|| HINT.to_owned())
+}
+
+/// Whether a session has heard how a turn ended, whole or cut. The start of an answer shows it.
+fn begun(turn: &Turn, log: &str) -> bool {
+    heard(log, &(if turn.said.is_empty() { &turn.left } else { &turn.said }).chars().take(120).collect::<String>())
 }
 
 /// What goes with a request. `log` holds what this session has already heard, and `own` is its name.
 pub fn recall<'a>(trail: &'a Trail, own: &str, asked: &str, log: &str) -> Recalled<'a> {
     const HEAD: &str = "Earlier sessions in this project were about what the user asks now. This is how they ended, word for word, the oldest first. The user may refer to it without saying so. Build on it instead of finding it out again. Where two of them differ, the later one holds; lines may have moved since.";
     const MORE: &str = "Shorter, what else was said about it. A day and time prints the whole answer, as in";
+    const LIKE: &str = "Earlier talks that may be about this. When one is, print its whole answer with its day and time, as in";
     const PLANS: &str = "The user points back at a talk, perhaps in other words than were used then. These also ended in a plan and changed no file. If one of them is meant, print it with its day and time, as in";
     let turns = trail.turns(own);
     let asked = line(&typed(asked));
     let found = about(&turns, &asked);
-    // The start of an answer shows whether it was told, whole or cut.
-    let begun = |turn: &Turn| heard(log, &(if turn.said.is_empty() { &turn.left } else { &turn.said }).chars().take(120).collect::<String>());
+    let begun = |turn: &Turn| begun(turn, log);
     let told = |turn: &Turn| turn.asked == asked || turn.then == asked || begun(turn) && (turn.said.chars().count() <= OLDER || heard(log, &turn.said));
     let needed = needed(&found.near);
+    let (more, most) = if found.near.is_empty() { (LIKE, MAYBE) } else { (MORE, NAMED) };
     let near: Vec<&Turn> = found.near.into_iter().filter(|turn| !told(turn)).collect();
     let mut parts: Vec<(&Turn, String)> = Vec::new();
     let mut known: HashSet<String> = HashSet::new();
@@ -939,7 +992,7 @@ pub fn recall<'a>(trail: &'a Trail, own: &str, asked: &str, log: &str) -> Recall
         rows.len()
     };
     // What did not fit comes first.
-    let named = list(MORE, near.iter().rev().copied().chain(found.more).collect(), NAMED);
+    let named = list(more, near.iter().rev().copied().chain(found.more).collect(), most);
     list(PLANS, found.plans, NAMED - named);
     Recalled { text: (!out.is_empty()).then(|| out.join("\n\n")), needed }
 }
@@ -973,7 +1026,7 @@ mod tests {
     fn a_small_errand_brings_nothing() {
         let talks = [("Write a README for the ticket shop", "The README tells how to sell a ticket."), ("The banner hides the menu on phones", "The banner is smaller now, and the README has a new picture."), ("Tickets are sold twice", "A lock keeps a seat. I fixed a typo in the README too."), ("Update the prices of the season tickets", "They are updated in the list and on the page.")];
         let trail = trail(talks.iter().enumerate().map(|(n, (asked, said))| turn(n + 1, asked, &format!("{said} {}", "It has a test and the page shows it. ".repeat(5)))).collect());
-        for asked in ["Fix the typo in the README", "Update the page", "README'deki yazım hatasını düzelt", "Behebe den Tippfehler in der README", "Corrige el error en el README", "Corrige la faute dans le README"] {
+        for asked in ["Fix the typo in the README", "Update the page", "Zorpa mi velunta README", "漢字 README"] {
             assert_eq!(recall(&trail, "", asked, ""), None, "{asked}");
         }
         let said = recall(&trail, "", "The banner hides the menu again", "").unwrap();
@@ -1062,7 +1115,7 @@ mod tests {
     #[test]
     fn a_talk_is_headed_by_what_it_was_about() {
         let done = |what: &str| format!("{what} {}", "It has a test, and the page shows it. ".repeat(4));
-        let turns = read(&[">Show the opening hours on the front page, and mark the day it is today", "*src/hours.rs", &done("The hours are there."), ">ok super", &done("Good."), ">when will it all be ready, it has been hours", &done("In ten minutes."), ">tamam knk ne zaman biter her sey", &done("Birazdan."), ">Now let people order a table for a birthday", &done("They can.")]);
+        let turns = read(&[">Show the opening hours on the front page, and mark the day it is today", "*src/hours.rs", &done("The hours are there."), ">ok super", &done("Good."), ">when will it all be ready, it has been hours", &done("In ten minutes."), ">thanks, keep going, take as long as you need", &done("Soon."), ">Now let people order a table for a birthday", &done("They can.")]);
         let heads: Vec<(&str, &str)> = turns.iter().map(|turn| (turn.asked.as_str(), turn.then.as_str())).collect();
         let hours = "Show the opening hours on the front page, and mark the day it is today";
         assert_eq!(heads[..2], [(hours, ""), (hours, "")], "what says nothing is left out");
@@ -1077,11 +1130,11 @@ mod tests {
         turns.push(Turn { left: "The session ended before this was done. Its last steps:\n- Four of nine mails are moved.".into(), changed: BTreeSet::from(["src/mail.rs".into()]), ..turn(27, "Move the mails to the new frame", "") });
         turns.push(turn(28, "Print the menu as a poster", &"The poster has two columns. ".repeat(5)));
         let trail = trail(turns);
-        for asked in ["where did we leave off?", "nerede kalmıştık?", "en son ne yapıyorduk, kaldığımız yerden devam edelim", "Wo stehen wir, wie ist der Status?"] {
+        for asked in ["where did we leave off?", "where were we?", "what is the latest status?"] {
             let said = recall(&trail, "", asked, "").unwrap_or_else(|| panic!("nothing for {asked}"));
             assert!(said.find("Four of nine").unwrap() < said.find("two columns").unwrap() && said.matches("\n## ").count() == SEEDS && !said.contains("box12,"), "{asked}: {said}");
         }
-        assert_eq!(recall(&trail, "", "ok, devam et", ""), None, "that is about this session");
+        assert_eq!(recall(&trail, "", "ok, go on", ""), None, "that is about this session");
     }
 
     #[test]
@@ -1121,7 +1174,7 @@ mod tests {
         let ask = |asked: &str| recall(&trail, "", asked, "").unwrap_or_default();
         let said = ask("The banner on the front page of lumen-web is too small now");
         assert!(said.contains("300 pixels") && !said.contains("200 pixels"), "{said}");
-        let said = ask("harbor'ın front page banner'ı çok küçük");
+        let said = ask("harbor'zo front page banner'mi velunta drizo");
         assert!(said.contains("200 pixels") && !said.contains("300 pixels"), "{said}");
         let said = ask("The front page of Harbor needs the banner that has 300 pixels");
         assert!(said.contains("200 pixels"), "{said}");
@@ -1154,8 +1207,8 @@ mod tests {
         let owners = BTreeSet::from(["lumen/lumen", "lumen/lumen-web", "harbor", "api"]);
         let found = |text: &str| named(text, &owners).0.into_iter().collect::<Vec<_>>();
         assert_eq!(found("Lumen's banner"), ["lumen/lumen", "lumen/lumen-web"], "both lie in a folder of that name");
-        assert_eq!((found("lumen web'deki yazı"), found("lumenweb is slow")), (vec!["lumen/lumen-web"], vec!["lumen/lumen-web"]));
-        assert_eq!((found("harborda ne var"), found("the apiary")), (vec!["harbor"], vec![]));
+        assert_eq!((found("lumen web'zorpa velunta"), found("lumenweb is slow")), (vec!["lumen/lumen-web"], vec!["lumen/lumen-web"]));
+        assert_eq!((found("harborzo mi velunta"), found("the apiary")), (vec!["harbor"], vec![]));
     }
 
     #[test]

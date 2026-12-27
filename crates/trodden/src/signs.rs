@@ -12,7 +12,9 @@ use anyhow::Context;
 use ignore::WalkBuilder;
 use serde_json::{Value, json};
 
+use crate::choice;
 use crate::closed;
+use crate::errand::is_english;
 use crate::map;
 use crate::miss::{Kind, everywhere, is_tellable, missed, searched, stem};
 use crate::moves::moved;
@@ -75,7 +77,10 @@ pub fn nudge(agent: &str, payload: &str, trail: bool) -> anyhow::Result<Option<S
         let signs = if owed(&repo, own) { at_start(agent, &repo, false)? } else { None };
         let (walked, log) = (Trail::read(&repo), agent_sessions::seek::log(&payload));
         let recalled = trail::recall(&walked, own, asked, &log);
-        let parts: Vec<String> = [signs, map::fitting(&repo, &walked, asked, &recalled.needed, &log), recalled.text].into_iter().flatten().collect();
+        let files = map::fitting(&repo, &walked, asked, &recalled.needed, &log);
+        let lost = recalled.needed.is_empty() && files.is_none() && (recalled.text.is_none() || !is_english(asked));
+        let hint = if lost { trail::hint(&walked, own, asked, &log) } else { None };
+        let parts: Vec<String> = [signs, files, recalled.text, hint].into_iter().flatten().collect();
         (!parts.is_empty()).then(|| parts.join("\n\n"))
     } else if start || helper {
         let folder = payload["cwd"].as_str().or_else(|| payload["workspace_roots"][0].as_str()).unwrap_or(".");
@@ -83,7 +88,12 @@ pub fn nudge(agent: &str, payload: &str, trail: bool) -> anyhow::Result<Option<S
         let walked = Trail::read(&repo);
         // After a summary a session has lost its own way too.
         let own = if payload["source"] == "compact" { "" } else { payload["session_id"].as_str().unwrap_or_default() };
-        let told = || trail::tell(&walked, own);
+        // Who only records through us has no log in which we could read what was marked, and a session that goes on was asked before.
+        let asks = payload["source"] != "resume" && host_of(agent).is_some_and(|host| !host.recorded);
+        let told = || {
+            let parts: Vec<String> = trail::tell(&walked, own).into_iter().chain(asks.then(|| choice::ASK.to_owned())).collect();
+            (!parts.is_empty()).then(|| parts.join("\n\n"))
+        };
         if trail {
             told()
         } else {

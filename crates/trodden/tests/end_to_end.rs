@@ -880,9 +880,50 @@ fn a_request_brings_the_files_of_the_map_it_is_about() {
     talk(home.path(), &repo, "bbbb", 5, "Which bank do we have?", &[("Read", json!({ "file_path": repo.join("src/pay/refund.ts") }), "x")], "It is the one at the corner. It has been the same since the shop was opened, and nobody wants another.");
     let heard = request(home.path(), &repo, "A refund is sent twice when the network is slow");
     assert!(heard.starts_with("Files on the map that this request may be about") && heard.contains("\n- src/pay/refund.ts (3) Sends money back. - refund:2") && !heard.contains("part"), "{heard}");
-    for asked in ["Write a poem about the sea and the wind", "Fix the typo in the README", "ok"] {
+    for asked in ["Fix the typo in the README", "ok"] {
         assert_eq!(request(home.path(), &repo, asked), "", "{asked}");
     }
+}
+
+#[test]
+fn an_agent_that_knows_the_words_asks_with_them() {
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let repo = repo.path().canonicalize().unwrap();
+    for (file, text) in [("giveback.ts", "// Sends money back.\nexport function refund() {}\n"), ("poster.ts", "export const poster = 1;\n"), ("door.ts", "export const door = 1;\n")] {
+        std::fs::write(repo.join(file), text).unwrap();
+    }
+    let open = |file: &str| [("Read", json!({ "file_path": repo.join(file) }), "x")];
+    let refund = "Guests get 60 percent back until the evening before, and nothing after that. It is not built yet.";
+    talk(home.path(), &repo, "aaaa1111", 1, "What is a fair refund?", &open("giveback.ts"), refund);
+    talk(home.path(), &repo, "bbbb2222", 2, "Hang the poster of the summer menu", &[&open("poster.ts")[..], &open("door.ts")[..]].concat(), "The poster of the summer menu hangs beside the door now, where people see it from the street.");
+    let printed = |args: &[&str]| String::from_utf8(trodden(home.path(), &repo, args).stdout).unwrap();
+    assert_eq!(printed(&["map", "refund", "money"]), "- giveback.ts (2) Sends money back. - refund:2\n");
+    assert_eq!(printed(&["map", "zorpa"]), "");
+    let said = printed(&["trail", "refund", "voucher"]);
+    assert!(said.starts_with("No talk holds all of these words. The closest:\n\n## 2026-12-01 10:00\nAsked: What is a fair refund?") && said.contains(refund) && !said.contains("poster"), "{said}");
+    assert_eq!(printed(&["trail", "zorpa"]), "");
+
+    let asked = "zorpa mi velunta drizo kemta palo";
+    let hint = request(home.path(), &repo, asked);
+    assert!(hint.starts_with("If this goes on with earlier work") && hint.contains("`trodden trail <words>`") && hint.contains("`trodden map <words>`"), "{hint}");
+    let ask = |heard: &str| nudge(home.path(), json!({ "hook_event_name": "UserPromptSubmit", "session_id": "new", "cwd": repo, "prompt": asked, "heard": heard }));
+    assert_eq!(ask(&json!({ "text": hint }).to_string()), "", "it is told once");
+    assert_eq!(ask(&json!({ "text": printed(&["trail"]) }).to_string()), "", "it has heard all there is");
+    assert!(!request(home.path(), &repo, "Which refund is fair for a guest?").contains("If this goes on"), "its talk was found");
+}
+
+#[test]
+fn what_an_agent_marks_is_a_decision() {
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let repo = repo.path().canonicalize().unwrap();
+    let start = |agent: &str, source: &str| answer(home.path(), agent, json!({ "hook_event_name": "SessionStart", "source": source, "session_id": "new", "cwd": repo }));
+    assert!(start("opencode", "startup").contains("begins with `Decided:`"), "also before there is a past");
+    assert_eq!((start("opencode", "resume"), start("cursor", "startup")), (String::new(), String::new()), "it was asked before, or has no log to read");
+    talk(home.path(), &repo, "aaaa1111", 1, "Zorpa mi velunta?", &[], "Drizo.\n\n**Decided:** kemta 17 palo\nDropped: rin sovade");
+    talk(home.path(), &repo, "bbbb2222", 2, "Which bank do we have?", &[], "We go with the bank at the corner instead of the large one, because it opens early.\n\nDecided: the bank at the corner");
+    let printed = |args: &[&str]| String::from_utf8(trodden(home.path(), &repo, args).stdout).unwrap();
+    assert_eq!(printed(&["decisions"]), "2026-12-01 10:00:00  kemta 17 palo\n    asked: Zorpa mi velunta?\n2026-12-02 10:00:00  the bank at the corner\n    asked: Which bank do we have?\n");
+    assert_eq!(printed(&["decisions", "--dropped"]), "2026-12-01 10:00:00  rin sovade\n    asked: Zorpa mi velunta?\n");
 }
 
 #[test]
